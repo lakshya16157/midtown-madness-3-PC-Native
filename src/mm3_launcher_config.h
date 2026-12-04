@@ -4,7 +4,9 @@
 #include <stddef.h>
 
 enum { MM3_LAUNCHER_KEYS = 24, MM3_LAUNCHER_DRIVE_KEYS = 8,
-       MM3_LAUNCHER_PAD_INPUTS = 16, MM3_LAUNCHER_PAD_SOURCES = 17 };
+       MM3_LAUNCHER_PAD_INPUTS = 16, MM3_LAUNCHER_PAD_SOURCES = 17,
+       /* Xbox buttons a wheel button can press: mm3_launcher_pad_names' first ten. */
+       MM3_LAUNCHER_WHEEL_BUTTONS = 10, MM3_LAUNCHER_WHEEL_BUTTON_MAX = 128 };
 /* Who plays player 1 and player 2 (RECOMP_INPUT_P1/P2), mm3_launcher_player_names. */
 enum { MM3_LAUNCHER_PLAYER1_CHOICES = 5, MM3_LAUNCHER_PLAYER2_CHOICES = 4 };
 enum MM3LauncherOption {
@@ -66,6 +68,9 @@ typedef struct MM3LauncherConfig {
     int wheel_ffb; /* Steering feedback strength in percent, 0..25. */
     char wheel_device[10]; /* Empty for automatic, or a USB VID:PID. */
     char wheel_axes[32]; /* Signed one-based steering, accelerator and brake axes. */
+    /* The wheel's one-based button that presses each Xbox button (A, B, X, Y, Black,
+     * White, Start, Back, LS, RS), 0 none: RECOMP_WHEEL_BUTTONS. */
+    int wheel_buttons[MM3_LAUNCHER_WHEEL_BUTTONS];
     int controller_count; /* 1..4 USB controllers exposed to the game; 0 one per connected controller. */
     int fov_degrees; /* 0 = retail, otherwise 60..110 horizontal degrees. */
     /* Gameplay mods, percent of the Xbox's (100); Xbox gameplay uses 100. */

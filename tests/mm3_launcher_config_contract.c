@@ -13,8 +13,8 @@ static void clear_environment(void)
         "MM3_GLOW_LIFT", "MM3_NIGHT_GLASS", "MM3_PAINT_SOFTNESS", "MM3_DAMAGE_PERCENT", "MM3_OWN_DAMAGE_PERCENT",
         "MM3_TIME_PERCENT", "MM3_AI_LEVEL", "MM3_FREE_CAMERA_KEY", "RECOMP_KEYMAP2", "MM3_DRIVE_KEYMAP2",
         "MM3_PLAYER1_INPUT", "MM3_PLAYER2_INPUT", "RECOMP_INPUT_P1", "RECOMP_INPUT_P2",
-        "MM3_WHEEL_ENABLED", "MM3_WHEEL_DEVICE", "MM3_WHEEL_AXES", "MM3_WHEEL_FFB",
-        "RECOMP_WHEEL", "RECOMP_WHEEL_AXES", "RECOMP_WHEEL_FFB"};
+        "MM3_WHEEL_ENABLED", "MM3_WHEEL_DEVICE", "MM3_WHEEL_AXES", "MM3_WHEEL_FFB", "MM3_WHEEL_BUTTONS",
+        "RECOMP_WHEEL", "RECOMP_WHEEL_AXES", "RECOMP_WHEEL_FFB", "RECOMP_WHEEL_BUTTONS"};
     for (int i = 0; i < MM3_LAUNCH_OPTION_COUNT; ++i) assert(!_putenv_s(mm3_launcher_options[i].key, ""));
     for (int i = 0; i < (int)(sizeof extra / sizeof extra[0]); ++i) assert(!_putenv_s(extra[i], ""));
 }
@@ -31,6 +31,7 @@ int main(int argc, char **argv)
     assert(config.controller_count == 0);                            /* automatic */
     assert(!config.wheel_enabled && !config.wheel_ffb && !*config.wheel_device &&
            !strcmp(config.wheel_axes, "1,-2,-3"));
+    for (int i = 0; i < MM3_LAUNCHER_WHEEL_BUTTONS; ++i) assert(config.wheel_buttons[i] == i + 1);
     assert(config.damage_percent == 100 && config.own_damage_percent == 100);
     assert(config.ai_level == 5 && config.free_camera_key == 0x77);
     assert(config.option[MM3_LAUNCH_FREE_CAMERA]);
@@ -156,6 +157,15 @@ int main(int argc, char **argv)
     assert(!strcmp(config.wheel_device, "046d:c29b"));
     assert(mm3_launcher_config_assign(&config, "MM3_WHEEL_AXES", " +2 , -1, 3 "));
     assert(!strcmp(config.wheel_axes, "2,-1,3"));
+    /* Wheel buttons: Xbox button, then the wheel button (0 none); names left out keep theirs. */
+    assert(!mm3_launcher_config_assign(&config, "MM3_WHEEL_BUTTONS", "A:129"));
+    assert(!mm3_launcher_config_assign(&config, "MM3_WHEEL_BUTTONS", "LT:1"));
+    assert(!mm3_launcher_config_assign(&config, "MM3_WHEEL_BUTTONS", "A:"));
+    assert(!mm3_launcher_config_assign(&config, "MM3_WHEEL_BUTTONS", "X:7,B"));
+    assert(config.wheel_buttons[0] == 1 && config.wheel_buttons[2] == 3);   /* a rejected list changes nothing */
+    assert(mm3_launcher_config_assign(&config, "MM3_WHEEL_BUTTONS", "x:8,a:7,start:0"));
+    assert(config.wheel_buttons[0] == 7 && config.wheel_buttons[1] == 2 && config.wheel_buttons[2] == 8 &&
+           config.wheel_buttons[6] == 0 && config.wheel_buttons[9] == 10);
     assert(config.ai_level == 8 && config.free_camera_key == 36);
     assert(config.damage_percent == 0 && config.own_damage_percent == 25);
     before = config;
@@ -195,6 +205,7 @@ int main(int argc, char **argv)
     assert(!strcmp(getenv("RECOMP_WHEEL"), "046d:c29b"));
     assert(!strcmp(getenv("RECOMP_WHEEL_AXES"), "2,-1,3"));
     assert(!strcmp(getenv("RECOMP_WHEEL_FFB"), "15"));
+    assert(!strcmp(getenv("RECOMP_WHEEL_BUTTONS"), "A:7,B:2,X:8,Y:4,BLACK:5,WHITE:6,START:0,BACK:8,LS:9,RS:10"));
     assert(!_putenv_s("RECOMP_WHEEL", "1"));
     assert(!_putenv_s("RECOMP_WHEEL_AXES", "1,2,-3"));
     assert(!_putenv_s("RECOMP_WHEEL_FFB", "5"));

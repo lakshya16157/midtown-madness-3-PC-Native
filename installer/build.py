@@ -9,6 +9,8 @@ The result is one self-contained MM3-Setup.exe next to this script.
 """
 import argparse
 import hashlib
+import importlib.util
+import re
 import shutil
 import subprocess
 import sys
@@ -212,6 +214,36 @@ def stage_payload(payload: Path, repo: Path, packages: Path, downloads: Path,
         shutil.copy2(readmes[0], credits / f"{name}.txt")
 
 
+def check_bootloader() -> None:
+    """Virus scanners flag PyInstaller's stock prebuilt bootloader (issue #57): build with one compiled here."""
+    spec = importlib.util.find_spec("PyInstaller")
+    if not spec or not spec.origin:
+        sys.exit("PyInstaller is not installed for this Python (pip install pyinstaller).")
+    runw = Path(spec.origin).parent / "bootloader" / "Windows-64bit-intel" / "runw.exe"
+    stock = runw.with_name("runw.exe.stock")
+    if not stock.is_file() or stock.read_bytes() == runw.read_bytes():
+        sys.exit("PyInstaller still has its stock bootloader, which virus scanners flag. "
+                 "Run installer\\build_bootloader.py first (with MSVC set up).")
+
+
+def write_version_resource(path: Path) -> None:
+    """Windows version details for MM3-Setup.exe (an exe without them looks suspicious to scanners)."""
+    version = re.search(r'^VERSION = "([^"]+)"', (HERE / "installer.py").read_text(encoding="utf-8"), re.M).group(1)
+    numbers = tuple(([int(n) for n in re.findall(r"\d+", version)] + [0, 0, 0, 0])[:4])
+    strings = {"CompanyName": "midtown-madness-3-PC-Native (GitHub)",
+               "FileDescription": "Midtown Madness 3 PC Setup", "FileVersion": version,
+               "InternalName": "MM3-Setup", "LegalCopyright": "Fan-made port. Needs your own copy of the game.",
+               "OriginalFilename": "MM3-Setup.exe", "ProductName": "Midtown Madness 3 PC", "ProductVersion": version}
+    table = ",\n        ".join(f"StringStruct({k!r}, {v!r})" for k, v in strings.items())
+    path.write_text(f"""VSVersionInfo(
+  ffi=FixedFileInfo(filevers={numbers}, prodvers={numbers}, mask=0x3f, flags=0x0, OS=0x40004,
+                    fileType=0x1, subtype=0x0, date=(0, 0)),
+  kids=[StringFileInfo([StringTable('040904B0', [
+        {table}])]),
+        VarFileInfo([VarStruct('Translation', [1033, 1200])])])
+""", encoding="utf-8")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, help="the midtown-madness-3-PC-Native checkout")
@@ -226,11 +258,15 @@ def main() -> int:
     args.work = args.work.resolve()
     if args.work in (repo, HERE) or args.work in repo.parents:
         parser.error("--work must be a dedicated scratch directory, not the checkout or an ancestor.")
+    check_bootloader()
     payload = args.work / "payload"
     stage_payload(payload, repo, args.packages, find_downloads(args.downloads))
+    version_file = args.work / "version.txt"
+    write_version_resource(version_file)
 
     command = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--windowed",
                "--name", "MM3-Setup", "--icon", str(payload / "branding" / "mm3.ico"),
+               "--version-file", str(version_file),
                "--add-data", f"{payload};payload",
                "--distpath", str(args.work / "dist"), "--workpath", str(args.work / "pyi"),
                "--specpath", str(args.work)]

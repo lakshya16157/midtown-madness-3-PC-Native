@@ -1,3 +1,9 @@
+## 2.8.6
+- Racing wheels: a pedal is now released wherever it rests, at either end of its axis or in the middle. The Fanatec ClubSport V2's brake rests in the middle, so the brake was held half down and the car stood still and shook on throttle (issue #53).
+- Racing wheels: choose which wheel button does what in the launcher: Controls, Bindings, "Racing wheel buttons (player 1)", then Capture wheel button. Gear up is Xbox X, gear down Xbox A, handbrake Xbox B, camera Black.
+- Racing wheels: the log names each axis the first time it moves far, so you can find your pedals' axis numbers.
+- Setup is built with its own copy of the installer's start-up program and carries version details, so fewer virus scanners mistake it for malware (issue #57).
+
 ## 2.8.5
 - Racing wheels: the game gives a thumbstick and the triggers a 20% dead zone. The wheel now makes up for it, so small turns and light pedal presses count (issue #53: it only steered near full lock).
 - Racing wheels: a pedal that reads fully pressed with your foot off it is reversed by itself, which should fix a car that stands still and vibrates on throttle. The log says when it does this.

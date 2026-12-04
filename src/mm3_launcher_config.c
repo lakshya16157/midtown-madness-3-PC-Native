@@ -193,6 +193,40 @@ static int wheel_axes_format(const char *text, char *axes_text, size_t capacity)
     return length >= 0 && (size_t)length < capacity;
 }
 
+/* "A:3,B:1,...": Xbox button, then the wheel's button number (0 none), as
+ * wheel_input.h reads RECOMP_WHEEL_BUTTONS. Names left out keep their value. */
+static int wheel_buttons_parse(const char *text, int *buttons)
+{
+    int parsed[MM3_LAUNCHER_WHEEL_BUTTONS];
+    memcpy(parsed, buttons, sizeof parsed);
+    while (*text) {
+        size_t length = strcspn(text, ":");
+        int target = -1, number;
+        char digits[8];
+        for (int i = 0; i < MM3_LAUNCHER_WHEEL_BUTTONS; ++i)
+            if (length == strlen(mm3_launcher_pad_names[i]) && !_strnicmp(text, mm3_launcher_pad_names[i], length))
+                target = i;
+        if (target < 0 || text[length] != ':') return 0;
+        text += length + 1;
+        length = strcspn(text, ",");
+        if (!length || length >= sizeof digits) return 0;
+        memcpy(digits, text, length);
+        digits[length] = 0;
+        if (!integer(digits, 0, MM3_LAUNCHER_WHEEL_BUTTON_MAX, &number)) return 0;
+        parsed[target] = number;
+        text += length + (text[length] == ',');
+    }
+    memcpy(buttons, parsed, sizeof parsed);
+    return 1;
+}
+static void wheel_buttons_format(char *text, size_t capacity, const int *buttons)
+{
+    size_t at = 0;
+    text[0] = 0;
+    for (int i = 0; i < MM3_LAUNCHER_WHEEL_BUTTONS && at < capacity; ++i)
+        at += (size_t)snprintf(text + at, capacity - at, "%s%s:%d", i ? "," : "", mm3_launcher_pad_names[i], buttons[i]);
+}
+
 static int peers_valid(const char *value)
 {
     const char *at = value;
@@ -311,6 +345,7 @@ void mm3_launcher_config_defaults(MM3LauncherConfig *config)
     for (int i = 0; i < MM3_LAUNCHER_DRIVE_KEYS; ++i) config->drive_keys2[i] = second.drive[i];
     config->controller_count = 0;   /* automatic: one per connected controller */
     strcpy(config->wheel_axes, "1,-2,-3");
+    for (int i = 0; i < MM3_LAUNCHER_WHEEL_BUTTONS; ++i) config->wheel_buttons[i] = i + 1;
     config->network_port = 3075;
     config->damage_percent = config->own_damage_percent = 100;
     config->ai_level = 5;
@@ -346,6 +381,8 @@ int mm3_launcher_config_valid(const MM3LauncherConfig *config)
         config->player2 < 0 || config->player2 >= MM3_LAUNCHER_PLAYER2_CHOICES) return 0;
     for (int i = 0; i < MM3_LAUNCHER_PAD_INPUTS; ++i)
         if (config->pad[i] < 0 || config->pad[i] >= MM3_LAUNCHER_PAD_SOURCES) return 0;
+    for (int i = 0; i < MM3_LAUNCHER_WHEEL_BUTTONS; ++i)
+        if (config->wheel_buttons[i] < 0 || config->wheel_buttons[i] > MM3_LAUNCHER_WHEEL_BUTTON_MAX) return 0;
     return 1;
 }
 
@@ -395,6 +432,8 @@ int mm3_launcher_config_assign(MM3LauncherConfig *config, const char *key, const
         memcpy(config->wheel_axes, axes, sizeof axes);
         return 1;
     }
+    if (!strcmp(key, "MM3_WHEEL_BUTTONS"))
+        return wheel_buttons_parse(value, config->wheel_buttons);
     if (!strcmp(key, "MM3_FOV_DEGREES")) {
         if (!*value) number = 0;
         else if (!integer(value, 0, 110, &number) || (number && number < 60)) return 0;
@@ -564,7 +603,7 @@ static int format_map(char *text, size_t capacity, const int *map, int count,
 
 int mm3_launcher_config_save(const MM3LauncherConfig *config, char *error, size_t capacity)
 {
-    char path[32768], keys[1024], drive[512], pad[512], keys2[1024], drive2[512];
+    char path[32768], keys[1024], drive[512], pad[512], keys2[1024], drive2[512], wheel_buttons[160];
 #ifdef _WIN32
     wchar_t wide[32768], temporary[32768], parent[32768], *slash;
     static volatile LONG sequence;
@@ -621,8 +660,9 @@ int mm3_launcher_config_save(const MM3LauncherConfig *config, char *error, size_
     if (fprintf(file, "# Midtown Madness 3 launcher preferences\n[launcher]\nMM3_SETTINGS_REVISION=%d\n",
                 SETTINGS_REVISION) < 0) failed = 1;
     if (fprintf(file, "MM3_SKIP_LAUNCHER=%d\n", config->skip_launcher) < 0) failed = 1;
-    if (fprintf(file, "MM3_WHEEL_ENABLED=%d\nMM3_WHEEL_FFB=%d\nMM3_WHEEL_DEVICE=%s\nMM3_WHEEL_AXES=%s\n",
-                config->wheel_enabled, config->wheel_ffb, config->wheel_device, config->wheel_axes) < 0) failed = 1;
+    wheel_buttons_format(wheel_buttons, sizeof wheel_buttons, config->wheel_buttons);
+    if (fprintf(file, "MM3_WHEEL_ENABLED=%d\nMM3_WHEEL_FFB=%d\nMM3_WHEEL_DEVICE=%s\nMM3_WHEEL_AXES=%s\nMM3_WHEEL_BUTTONS=%s\n",
+                config->wheel_enabled, config->wheel_ffb, config->wheel_device, config->wheel_axes, wheel_buttons) < 0) failed = 1;
     for (int i = 0; i < MM3_LAUNCH_OPTION_COUNT; ++i)
         if (fprintf(file, "%s=%d\n", mm3_launcher_options[i].key, config->option[i]) < 0) failed = 1;
     if (fprintf(file, "MM3_DAMAGE_PERCENT=%d\nMM3_OWN_DAMAGE_PERCENT=%d\n",
@@ -660,7 +700,7 @@ int mm3_launcher_config_startup(MM3LauncherConfig *config, char *error, size_t c
                                        "MM3_DAMAGE_PERCENT", "MM3_OWN_DAMAGE_PERCENT",
                                        "MM3_AI_LEVEL", "MM3_FREE_CAMERA_KEY", "RECOMP_KEYMAP2", "MM3_DRIVE_KEYMAP2",
                                        "MM3_PLAYER1_INPUT", "MM3_PLAYER2_INPUT", "MM3_WHEEL_ENABLED",
-                                       "MM3_WHEEL_FFB", "MM3_WHEEL_DEVICE", "MM3_WHEEL_AXES"};
+                                       "MM3_WHEEL_FFB", "MM3_WHEEL_DEVICE", "MM3_WHEEL_AXES", "MM3_WHEEL_BUTTONS"};
     int loaded;
     mm3_launcher_config_defaults(config);
     loaded = mm3_launcher_config_load(config, error, capacity);
@@ -701,6 +741,11 @@ int mm3_launcher_config_apply(const MM3LauncherConfig *config, char *error, size
         if (!wheel && enabled)
             SET("RECOMP_WHEEL", *config->wheel_device ? config->wheel_device : "1");
         if (enabled && !getenv("RECOMP_WHEEL_AXES")) SET("RECOMP_WHEEL_AXES", config->wheel_axes);
+        if (enabled && !getenv("RECOMP_WHEEL_BUTTONS")) {
+            char buttons[160];
+            wheel_buttons_format(buttons, sizeof buttons, config->wheel_buttons);
+            SET("RECOMP_WHEEL_BUTTONS", buttons);
+        }
         if (enabled && !getenv("RECOMP_WHEEL_FFB")) {
             snprintf(number, sizeof number, "%d", config->wheel_ffb);
             SET("RECOMP_WHEEL_FFB", number);

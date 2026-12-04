@@ -10,6 +10,8 @@
 #include <commctrl.h>
 #include <shellapi.h>
 #include <xinput.h>
+#include <mmsystem.h>
+#pragma comment(lib, "winmm.lib")   /* joyGetPosEx: wheel button capture */
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -133,6 +135,7 @@ typedef struct Launcher {
     int advanced, adding_advanced;  /* Settings' Advanced graphics open; the group add() is filling */
     WORD previous_pad[4];
     int pad_seen[4];
+    DWORD wheel_previous[16];       /* WinMM joystick buttons down at the last capture poll */
     int dualsense_count;
     ULONGLONG device_poll_time;
     float scale;
@@ -172,14 +175,28 @@ static const char *const key_labels[MM3_LAUNCHER_KEYS] = {
     "Right stick down", "Right stick up"
 };
 
-/* Keyboard binding groups: 1 and 3 Xbox buttons, 2 and 4 driving keys; 3 and 4
- * are the second keyboard set. */
+/* With a wheel, player 1 drives with the Xbox Configuration C (scripts/mm3_wheel_layout_seam.cmake);
+ * its bindings (sub_001F39FC) give these Xbox buttons their actions. */
+static const char *const wheel_button_labels[MM3_LAUNCHER_WHEEL_BUTTONS] = {
+    "Gear down (Xbox A)", "Handbrake (Xbox B)", "Gear up (Xbox X)", "Xbox Y", "Change camera (Black)",
+    "White", "Pause (Start)", "Back", "Left stick click", "Right stick click"
+};
+
+/* Binding groups: 0 controller buttons, 1 and 3 keyboard Xbox buttons, 2 and 4
+ * keyboard driving keys (3 and 4 are the second keyboard set), 5 wheel buttons. */
+enum { GROUP_WHEEL = 5 };
+static int keyboard_group(const Launcher *ui) { return ui->group != 0 && ui->group != GROUP_WHEEL; }
 static int *group_keys(Launcher *ui)
 {
     return ui->group == 1 ? ui->config.keys : ui->group == 2 ? ui->config.drive_keys :
            ui->group == 3 ? ui->config.keys2 : ui->config.drive_keys2;
 }
 static const char *group_label(const Launcher *ui, int i) { return ui->group & 1 ? key_labels[i] : drive_labels[i]; }
+static void wheel_button_name(int button, char *text, size_t capacity)
+{
+    if (button) snprintf(text, capacity, "Wheel button %d", button);
+    else snprintf(text, capacity, "None");
+}
 
 static HWND control(Launcher *ui, int id) { return GetDlgItem(ui->window, id); }
 /* Two options switch off a retail HUD element. Their boxes offer hiding it,
@@ -727,8 +744,8 @@ static void help_show(Launcher *ui, int id)
             break;
         case ID_WHEEL_AXES:
             title = "Wheel axes";
-            body = "Enter the axis numbers for steering, accelerator and brake in that order, starting at 1. Use a minus sign to reverse an axis.";
-            effect = "Try 1,-2,-3 first. Use three different axes.";
+            body = "Enter the axis numbers for steering, accelerator and brake in that order, starting at 1. Use a minus sign to reverse steering. Pedals work either way round: each is released where it rests when the game starts.";
+            effect = "Try 1,-2,-3 first. Use three different axes. With Detailed log on, the log names each axis you move ([WHEEL] Axis N moved).";
             break;
         case ID_WHEEL_DEVICE:
             title = "Wheel USB ID";
@@ -750,8 +767,11 @@ static void help_show(Launcher *ui, int id)
             break;
         case ID_GROUP:
             title = "Binding group";
-            body = ui->group == 0 ? "Map physical controller buttons and triggers to Xbox inputs. The same mapping is used by all four players; stick axes keep their analog movement." : ui->group & 1 ? "Map keyboard keys or mouse buttons to Xbox buttons and stick directions. These generic Xbox inputs are interpreted by the game's current control layout." : "Map direct driving shortcuts for acceleration, braking, steering, gears, handbrake and camera. They take priority over colliding generic keyboard bindings while driving.";
-            if (ui->group >= 3)
+            body = ui->group == 0 ? "Map physical controller buttons and triggers to Xbox inputs. The same mapping is used by all four players; stick axes keep their analog movement." :
+                   ui->group == GROUP_WHEEL ? "Choose which racing wheel button presses each Xbox button for player 1. With a wheel the game uses its Configuration C: X shifts up, A shifts down, B is the handbrake, Black changes the camera. The wheel's hat is the d-pad (look around)." : ui->group & 1 ? "Map keyboard keys or mouse buttons to Xbox buttons and stick directions. These generic Xbox inputs are interpreted by the game's current control layout." : "Map direct driving shortcuts for acceleration, braking, steering, gears, handbrake and camera. They take priority over colliding generic keyboard bindings while driving.";
+            if (ui->group == GROUP_WHEEL)
+                effect = "Gear buttons change gear only in a car with the manual gearbox. Enable racing wheel below; changes are saved when you press Play.";
+            else if (ui->group >= 3)
                 effect = "Keyboard 2 is for a second player on the same keyboard. While a player uses it, its keys belong to it alone: the first keyboard set ignores them.";
             else
             effect = "Select an action in the list, then capture an input or clear that action. Changes are saved only when you press Play.";
@@ -765,6 +785,11 @@ static void help_show(Launcher *ui, int id)
                 snprintf(value, sizeof value, "Xbox %s <- %s", mm3_launcher_pad_names[action], mm3_launcher_pad_sources[ui->config.pad[action]]);
                 body = "Choose the physical button or trigger that will produce this Xbox input. NONE unbinds it. The mapping applies equally to all players; stick axes remain analog.";
                 effect = "Triggers keep analog pressure for analog inputs. For digital actions they activate after about one-third travel.";
+            } else if (ui->group == GROUP_WHEEL) {
+                wheel_button_name(ui->config.wheel_buttons[action], binding, sizeof binding);
+                snprintf(value, sizeof value, "%s <- %s", wheel_button_labels[action], binding);
+                body = "This racing wheel button presses the selected Xbox button for player 1. Buttons are numbered as Windows numbers them; the game's log names each one you press ([WHEEL] Button N pressed).";
+                effect = "Capture listens to every wheel and joystick. Escape cancels capture.";
             } else {
                 key_name(group_keys(ui)[action], binding, sizeof binding);
                 snprintf(value, sizeof value, "%s <- %s", group_label(ui, action), binding);
@@ -778,7 +803,9 @@ static void help_show(Launcher *ui, int id)
             } else if (id == ID_UNBIND)
                 effect = "Clears only this action. Other bindings stay as they are; Play saves the edit and Cancel discards it.";
             else if (id == ID_CAPTURE)
-                effect = ui->capture ? "Listening now. Press the desired input, or Escape to cancel." : "Start capture, then press the desired input. Release controller buttons before capturing. Escape cancels.";
+                effect = ui->capture ? "Listening now. Press the desired input, or Escape to cancel." :
+                         ui->group == GROUP_WHEEL ? "Start capture, then press a button on the wheel. Escape cancels." :
+                         "Start capture, then press the desired input. Release controller buttons before capturing. Escape cancels.";
             break;
         }
         case ID_ORIGINAL:
@@ -940,6 +967,9 @@ static void binding_detail(Launcher *ui)
         snprintf(text, sizeof text, "Xbox %s is controlled by %s.", mm3_launcher_pad_names[selected],
                   mm3_launcher_pad_sources[ui->config.pad[selected]]);
         combo_select(control(ui, ID_SOURCE), ui->config.pad[selected]);
+    } else if (ui->group == GROUP_WHEEL) {
+        wheel_button_name(ui->config.wheel_buttons[selected], key, sizeof key);
+        snprintf(text, sizeof text, "%s: %s", wheel_button_labels[selected], key);
     } else {
         key_name(group_keys(ui)[selected], key, sizeof key);
         snprintf(text, sizeof text, "%s: %s", group_label(ui, selected), key);
@@ -947,14 +977,16 @@ static void binding_detail(Launcher *ui)
     SetWindowTextA(control(ui, ID_BIND_LABEL), text);
     EnableWindow(control(ui, ID_SOURCE), ui->group == 0);
     EnableWindow(control(ui, ID_PAD_PORT), ui->group == 0);
-    SetWindowTextA(control(ui, ID_CAPTURE), ui->group == 0 ? "Capture controller button" : "Capture key or mouse button");
+    SetWindowTextA(control(ui, ID_CAPTURE), ui->group == 0 ? "Capture controller button" :
+                   ui->group == GROUP_WHEEL ? "Capture wheel button" : "Capture key or mouse button");
     SetWindowTextA(control(ui, ID_UNBIND), "Clear selected binding");
 }
 static void bindings_refresh(Launcher *ui)
 {
     HWND list = control(ui, ID_BINDINGS);
     int old = (int)SendMessageA(list, LB_GETCURSEL, 0, 0);
-    int count = ui->group == 0 ? MM3_LAUNCHER_PAD_INPUTS : ui->group & 1 ? MM3_LAUNCHER_KEYS : MM3_LAUNCHER_DRIVE_KEYS;
+    int count = ui->group == 0 ? MM3_LAUNCHER_PAD_INPUTS : ui->group == GROUP_WHEEL ? MM3_LAUNCHER_WHEEL_BUTTONS :
+                ui->group & 1 ? MM3_LAUNCHER_KEYS : MM3_LAUNCHER_DRIVE_KEYS;
     SendMessageA(list, LB_RESETCONTENT, 0, 0);
     for (int i = 0; i < count; ++i) {
         char text[160], key[80];
@@ -962,6 +994,9 @@ static void bindings_refresh(Launcher *ui)
         if (ui->group == 0) {
             name = mm3_launcher_pad_names[i];
             snprintf(key, sizeof key, "%s", mm3_launcher_pad_sources[ui->config.pad[i]]);
+        } else if (ui->group == GROUP_WHEEL) {
+            name = wheel_button_labels[i];
+            wheel_button_name(ui->config.wheel_buttons[i], key, sizeof key);
         } else {
             name = group_label(ui, i);
             key_name(group_keys(ui)[i], key, sizeof key);
@@ -976,11 +1011,12 @@ static void binding_set(Launcher *ui, int value)
 {
     int selected = (int)SendMessageA(control(ui, ID_BINDINGS), LB_GETCURSEL, 0, 0);
     if (selected < 0) return;
-    if (ui->group != 0 && (value == VK_F10 || value == VK_F11)) {
+    if (keyboard_group(ui) && (value == VK_F10 || value == VK_F11)) {
         SetWindowTextA(control(ui, ID_STATUS), "F10 and F11 are reserved for Graphics Settings and fullscreen. Choose another key, or Escape to cancel.");
         return;
     }
     if (ui->group == 0) ui->config.pad[selected] = value;
+    else if (ui->group == GROUP_WHEEL) ui->config.wheel_buttons[selected] = value;
     else group_keys(ui)[selected] = value;
     ui->capture = 0;
     SetWindowTextA(control(ui, ID_STATUS), "Binding updated. Play saves your preferences.");
@@ -1569,6 +1605,7 @@ static void controls_controls(Launcher *ui)
     combo_item(c, "Keyboard Xbox buttons", 1); combo_item(c, "Keyboard driving shortcuts", 2);
     combo_item(c, "Keyboard 2 Xbox buttons (left half)", 3);
     combo_item(c, "Keyboard 2 driving shortcuts (left half)", 4);
+    combo_item(c, "Racing wheel buttons (player 1)", GROUP_WHEEL);
     combo_select(c, 0);
     add(ui, 1, "LISTBOX", "", LBS_NOTIFY | WS_BORDER | WS_VSCROLL | WS_TABSTOP,
          ID_BINDINGS, 42, 356, 345, 202);
@@ -1868,6 +1905,31 @@ static void game_window_follow(void)
     if (thread) CloseHandle(thread);
 }
 
+/* Wheel buttons through WinMM, which numbers a DirectInput wheel's buttons as
+ * the game's SDL does (its log names each press: [WHEEL] Button N pressed).
+ * A button counts when it goes down after capture started, so a switch that is
+ * always held does not block capture.
+ * shortcut: listens to every joystick, not only the wheel the game will pick;
+ * filter by the USB ID field if a second joystick's presses get in the way. */
+static int wheel_buttons_poll(Launcher *ui, int bind)
+{
+    UINT devices = joyGetNumDevs();
+    int pressed = 0;
+    for (UINT id = 0; id < devices && id < 16; ++id) {
+        JOYINFOEX info;
+        DWORD down;
+        memset(&info, 0, sizeof info);
+        info.dwSize = sizeof info;
+        info.dwFlags = JOY_RETURNBUTTONS;
+        down = joyGetPosEx(id, &info) == JOYERR_NOERROR ? info.dwButtons : 0;
+        for (int button = 0; bind && !pressed && button < 32; ++button)
+            if ((down & ~ui->wheel_previous[id]) & (1u << button)) pressed = button + 1;
+        ui->wheel_previous[id] = down;
+    }
+    if (pressed) binding_set(ui, pressed);
+    return pressed;
+}
+
 static void poll_pads(Launcher *ui)
 {
     char text[512] = "", summary[128], hint[160];
@@ -1875,6 +1937,8 @@ static void poll_pads(Launcher *ui)
     int count = 0, highest_port = 0;
     int capture_port = combo_value(control(ui, ID_PAD_PORT));
     ULONGLONG now = GetTickCount64();
+    if (ui->capture && ui->group == GROUP_WHEEL && GetForegroundWindow() == ui->window)
+        wheel_buttons_poll(ui, 1);
     if (!ui->device_poll_time || now - ui->device_poll_time >= 1000) {
         ui->dualsense_count = mm3_dualsense_connected();
         ui->device_poll_time = now;
@@ -2488,12 +2552,14 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
             return 0;
         case ID_CAPTURE:
             ui->capture = 1; ui->capture_armed = 0;
+            if (ui->group == GROUP_WHEEL) wheel_buttons_poll(ui, 0);   /* what is already held does not count */
             SetWindowTextA(control(ui, ID_STATUS), ui->group == 0 ?
                 "Release the controller buttons, then press the desired button or trigger. Escape cancels." :
+                ui->group == GROUP_WHEEL ? "Press the wheel button now. Escape cancels; Clear selected binding unbinds it." :
                 "Press a key or mouse button now. Escape cancels; Clear selected binding unbinds it.");
             help_show(ui, ID_CAPTURE);
             return 0;
-        case ID_UNBIND: binding_set(ui, ui->group == 0 ? 16 : 0); return 0;
+        case ID_UNBIND: binding_set(ui, ui->group == 0 ? 16 : 0); return 0;   /* 0: no key, no wheel button */
         }
         break;
     case WM_MOUSEMOVE: {
@@ -2739,7 +2805,7 @@ int mm3_launcher_run(int argc, char *const argv[])
         if (*warning || *display_warning) SetWindowTextA(control(&ui, ID_STATUS), *warning ? warning : display_warning);
         SetFocus(control(&ui, IDOK));
         while (!ui.done && GetMessageA(&message, NULL, 0, 0) > 0) {
-            if (ui.capture && ui.group != 0) {
+            if (ui.capture && keyboard_group(&ui)) {
                 int vk = 0;
                 if (message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN) {
                     if (message.wParam == VK_ESCAPE) {

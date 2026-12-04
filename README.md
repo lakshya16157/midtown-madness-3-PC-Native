@@ -226,11 +226,16 @@ pedals. The game gives a thumbstick and the triggers a 20% dead zone. The wheel 
 small turns and light pedal presses register.
 
 Wheel buttons 1 to 10 press A, B, X, Y, Black, White, Start, Back and the left and right stick
-clicks, in that order. The wheel's hat is the d-pad. The log (`logs\last-run.log`) lists each
-button you press by number. To choose your own buttons, start the game with
-`--set RECOMP_WHEEL_BUTTONS=A:3,B:1,LS:5` (the Xbox button, then the wheel button number; `0`
-turns one off). If an accelerator or brake pedal reads fully pressed with your foot off it, the
-game reverses that pedal by itself and says so in the log.
+clicks, in that order. The wheel's hat is the d-pad. To choose your own, pick **Racing wheel
+buttons (player 1)** in the Controls tab's **Bindings** list, select an action, press **Capture
+wheel button** and press the button on the wheel. With a wheel the game uses Configuration C:
+**X** shifts up, **A** shifts down (in a car with the manual gearbox), **B** is the handbrake and
+**Black** changes the camera. The log (`logs\last-run.log`) lists each button you press by number.
+
+Each pedal is released where it rests when the game starts, whichever end of its axis or the
+middle that is, so pedals work either way round. The log gives each axis's resting value and
+names each axis the first time it moves far (`[WHEEL] Axis 3 moved from ...`), which tells you
+the axis numbers to enter.
 
 When the game sets up driving controls with a detected wheel, it automatically uses the original
 Xbox **Configuration C** for Player 1. **Options → Controller Setup** continues to show your

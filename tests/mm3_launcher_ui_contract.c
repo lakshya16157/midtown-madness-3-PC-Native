@@ -1131,6 +1131,22 @@ static DWORD WINAPI exercise(void *unused)
     SetDlgItemTextA(window, ID_WHEEL_FFB, "15");
     SetDlgItemTextA(window, ID_WHEEL_AXES, "2,-1,3");
     SetDlgItemTextA(window, ID_WHEEL_DEVICE, "046d:c29b");
+    /* Wheel buttons: a group of their own; capture waits for a wheel press (none here),
+     * a key does not bind, and Clear sets None. */
+    SendMessageA(group, CB_SETCURSEL, 5, 0);
+    SendMessageA(window, WM_COMMAND, MAKEWPARAM(ID_GROUP, CBN_SELCHANGE), (LPARAM)group);
+    CHECK(SendMessageA(list, LB_GETCOUNT, 0, 0) == MM3_LAUNCHER_WHEEL_BUTTONS);
+    SendMessageA(list, LB_SETCURSEL, 2, 0);
+    SendMessageA(window, WM_COMMAND, MAKEWPARAM(ID_BINDINGS, LBN_SELCHANGE), (LPARAM)list);
+    GetDlgItemTextA(window, ID_BIND_LABEL, status, sizeof status); CHECK(strstr(status, "Gear up (Xbox X): Wheel button 3"));
+    SendMessageA(window, WM_COMMAND, ID_CAPTURE, 0);
+    PostMessageA(window, WM_KEYDOWN, 'Q', 0);
+    Sleep(80);
+    GetDlgItemTextA(window, ID_BIND_LABEL, status, sizeof status); CHECK(strstr(status, "Wheel button 3"));
+    PostMessageA(window, WM_KEYDOWN, VK_ESCAPE, 0);
+    Sleep(80);
+    SendMessageA(window, WM_COMMAND, ID_UNBIND, 0);
+    GetDlgItemTextA(window, ID_BIND_LABEL, status, sizeof status); CHECK(strstr(status, "Gear up (Xbox X): None"));
     SendMessageA(group, CB_SETCURSEL, 0, 0);
     SendMessageA(window, WM_COMMAND, MAKEWPARAM(ID_GROUP, CBN_SELCHANGE), (LPARAM)group);
     SendMessageA(list, LB_SETCURSEL, 0, 0);
@@ -1446,6 +1462,7 @@ int main(int argc, char **argv)
     CHECK(!strcmp(getenv("RECOMP_WHEEL"), "046d:c29b"));
     CHECK(!strcmp(getenv("RECOMP_WHEEL_AXES"), "2,-1,3"));
     CHECK(!strcmp(getenv("RECOMP_WHEEL_FFB"), "15"));
+    CHECK(strstr(getenv("RECOMP_WHEEL_BUTTONS"), ",X:0,") != NULL);
     {   /* The sibling renderer inherits the process environment. */
         char wheel[32];
         CHECK(GetEnvironmentVariableA("RECOMP_WHEEL", wheel, sizeof wheel) == 9 && !strcmp(wheel, "046d:c29b"));
@@ -1458,7 +1475,8 @@ int main(int argc, char **argv)
     CHECK(mm3_launcher_config_load(&config, error, sizeof error));
     CHECK(config.skip_launcher);
     CHECK(config.wheel_enabled && config.wheel_ffb == 15 &&
-          !strcmp(config.wheel_device, "046d:c29b") && !strcmp(config.wheel_axes, "2,-1,3"));
+          !strcmp(config.wheel_device, "046d:c29b") && !strcmp(config.wheel_axes, "2,-1,3") &&
+          !config.wheel_buttons[2] && config.wheel_buttons[0] == 1);
     CHECK(config.drive_keys[0] == 'W' && config.pad[0] == 15 && config.fov_degrees == 95);
     CHECK(config.controller_count == 4);
     /* Xbox gameplay by default: the game sees every gameplay mod off. */
