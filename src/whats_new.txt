@@ -1,3 +1,7 @@
+## 2.8.7
+- Racing wheels: fixed pedals that 2.8.6 broke on some wheels (issue #53). Before a wheel sends its first reading the game sees every axis half way, and 2.8.6 took that as where the pedals rest, so a released pedal read fully pressed. A pedal now waits until it reads near one end of its axis and rests there.
+- Racing wheels: the log names an axis only once it moves across most of its range, so the first reading no longer shows up as a move.
+
 ## 2.8.6
 - Racing wheels: a pedal is now released wherever it rests, at either end of its axis or in the middle. The Fanatec ClubSport V2's brake rests in the middle, so the brake was held half down and the car stood still and shook on throttle (issue #53).
 - Racing wheels: choose which wheel button does what in the launcher: Controls, Bindings, "Racing wheel buttons (player 1)", then Capture wheel button. Gear up is Xbox X, gear down Xbox A, handbrake Xbox B, camera Black.

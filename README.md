@@ -232,10 +232,9 @@ wheel button** and press the button on the wheel. With a wheel the game uses Con
 **X** shifts up, **A** shifts down (in a car with the manual gearbox), **B** is the handbrake and
 **Black** changes the camera. The log (`logs\last-run.log`) lists each button you press by number.
 
-Each pedal is released where it rests when the game starts, whichever end of its axis or the
-middle that is, so pedals work either way round. The log gives each axis's resting value and
-names each axis the first time it moves far (`[WHEEL] Axis 3 moved from ...`), which tells you
-the axis numbers to enter.
+Each pedal is released at whichever end of its axis it rests when the game starts, so pedals work
+either way round. The log names each axis the first time it moves across most of its range
+(`[WHEEL] Axis 3 moved from ...`), which tells you the axis numbers to enter.
 
 When the game sets up driving controls with a detected wheel, it automatically uses the original
 Xbox **Configuration C** for Player 1. **Options → Controller Setup** continues to show your
