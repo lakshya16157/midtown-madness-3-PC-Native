@@ -33,14 +33,14 @@
  * up, the arrow keys, the right stick or the mouse with its right button held
  * look around; Shift or RB is five times faster, Ctrl or LB five times slower.
  *
- * Photo mode flies it too: while F2 holds the race (src/mm3_pause_clock.c)
- * the camera comes loose by itself, with or without the free camera's own
- * switch (nothing in the race moves, so it changes no gameplay), the mouse
- * looks around without a button while the game window has the focus, and
- * when the race runs again the view goes back to the game's. The free camera
- * key during a hold puts the camera back on the car until the next hold. On
- * the controller Y holds and releases the race, A takes the picture (F3 on
- * the keyboard) and X hides or shows the HUD (F4). The key thread (src/mm3_cheat_keys.c) gives the input
+ * Photo mode: F2 only holds the race (src/mm3_pause_clock.c); the camera
+ * stays on the car until the free camera key (issue #59). While the race is
+ * held that key works without the free camera's own switch too (nothing in
+ * the race moves, so it changes no gameplay); such a flight lands when the
+ * race runs again. While held the mouse looks around without a button when
+ * the game window has the focus. On the controller Y holds and releases the
+ * race, A takes the picture (F3 on the keyboard) and X hides or shows the
+ * HUD (F4). The key thread (src/mm3_cheat_keys.c) gives the input
  * back if races stop drawing (results, menus) while it is on. */
 extern void sub_001EA16C_original(void);
 extern int xbox_FramebufferKeyDown(int vk);
@@ -57,9 +57,10 @@ static LARGE_INTEGER s_last;
 static POINT s_cursor;
 static int s_mouse_held;
 static WORD s_buttons;                  /* the controller buttons held last frame */
-/* The game thread's own: flying because F2 holds the race (it lands when the
- * race runs again), and the free camera key put it down during this hold. */
-static int s_from_hold, s_declined;
+/* The game thread's own: photo mode holds the race now, and this flight was
+ * allowed only by the hold (Free camera switched off): it lands when the race
+ * runs again. */
+static int s_holding, s_from_hold;
 
 /* A race view was drawn in the last 1.5 s (the pause clock lets go otherwise). */
 int mm3_race_view_recent(void)
@@ -102,6 +103,14 @@ static int switched_on_photo(void)
         on = !v || !*v || strcmp(v, "0") != 0;
     }
     return on;
+}
+
+/* The free camera itself, unless the launcher turned it off (MM3_FREE_CAMERA=0).
+ * Asked only when its key is pressed. */
+static int switched_on_camera(void)
+{
+    const char *v = getenv("MM3_FREE_CAMERA");
+    return !v || !*v || strcmp(v, "0") != 0;
 }
 
 static float stick(SHORT value, SHORT dead)
@@ -151,8 +160,8 @@ static void start(uint32_t camera, int from_hold)
     s_from_hold = from_hold;
     InterlockedExchange(&s_active, 1);
     xbox_InputSetBlocked(1);
-    fprintf(stderr, "[MM3_FREE_CAMERA] on at %.1f %.1f %.1f%s\n", s_pos[0], s_pos[1], s_pos[2],
-            from_hold ? " (the race is held: mouse look)" : "");
+    fprintf(stderr, "[MM3_FREE_CAMERA] on at %.1f %.1f %.1f%s%s\n", s_pos[0], s_pos[1], s_pos[2],
+            s_holding ? " (the race is held: mouse look)" : "", from_hold ? ", lands when the race runs" : "");
     fflush(stderr);
 }
 
@@ -192,7 +201,7 @@ static void fly(uint32_t camera, float out[16])
     if (key(VK_DOWN)) s_pitch -= TURN * dt;
     /* The right button looks; while the race is held the mouse alone does. */
 #ifdef _WIN32
-    if (key(VK_RBUTTON) || (s_from_hold && focused())) {
+    if (key(VK_RBUTTON) || (s_holding && focused())) {
         POINT p;
         /* Physical pixels: in a DPI-unaware thread a scaled display (250%)
          * rounds every Get/SetCursorPos round trip down a pixel, which
@@ -296,18 +305,13 @@ void sub_001EA16C(void)
     /* Presses made away from a race (menus, loading) are not for this one. */
     presses = mm3_cheat_camera_presses();
     if (GetTickCount() - (DWORD)InterlockedExchange(&s_drawn, (LONG)GetTickCount()) > 1500u) presses = 0;
-    holding = switched_on_photo() && mm3_pause_frozen();
-    if (!holding) s_declined = 0;
+    s_holding = holding = switched_on_photo() && mm3_pause_frozen();
     if (presses & 1) {
-        if (InterlockedCompareExchange(&s_active, 0, 0)) {
+        if (InterlockedCompareExchange(&s_active, 0, 0))
             stop("key");
-            s_declined = holding;
-        } else {
-            start(camera, holding);
-        }
+        else if (switched_on_camera() || holding)
+            start(camera, !switched_on_camera());
     }
-    /* F2: the camera comes loose with the hold and lands when the race runs. */
-    if (holding && !s_declined && !InterlockedCompareExchange(&s_active, 0, 0)) start(camera, 1);
     if (!holding && s_from_hold && InterlockedCompareExchange(&s_active, 0, 0)) stop("the race runs again");
     if (!InterlockedCompareExchange(&s_active, 0, 0)) return;
     xbox_InputSetBlocked(1);      /* again: closing the F10 dialog gives it back */

@@ -12,9 +12,10 @@
  *                    camera, MM3_FREE_CAMERA (only with Modded gameplay); the
  *                    key is MM3_FREE_CAMERA_KEY (a Win32 virtual key, F8 = 119
  *                    by default).
- *   F2               holds the race still and flies the camera around it, and
- *                    again lets the race run (src/mm3_pause_clock.c,
- *                    src/mm3_free_camera.c); F3 saves a picture of the window
+ *   F2               holds the race still, and again lets the race run
+ *                    (src/mm3_pause_clock.c); the free camera's key then flies
+ *                    the camera even with the free camera switched off
+ *                    (src/mm3_free_camera.c); F3 saves a picture of the window
  *                    (src/mm3_photo.c). Photo mode, MM3_PHOTO_MODE; the keys
  *                    are MM3_PAUSE_KEY and MM3_PHOTO_KEY (F2 = 113, F3 = 114),
  *                    never F9-F11 or the free camera's key.
@@ -85,18 +86,19 @@ static DWORD WINAPI watch(void *unused)
     static unsigned char camera_was, pause_was, photo_was, hud_was;
     int camera = switched_on("MM3_FREE_CAMERA"), key = camera_key();
     int photos = switched_on("MM3_PHOTO_MODE");
-    int pause_key = photo_key("MM3_PAUSE_KEY", 0x71, camera ? key : 0, 0);
-    int picture_key = photo_key("MM3_PHOTO_KEY", 0x72, camera ? key : 0, pause_key);
-    int hud_key = photo_key("MM3_HUD_KEY", 0x73, camera ? key : 0, pause_key);
-    while (hud_key == picture_key || hud_key == pause_key || (camera && hud_key == key) ||
+    /* The free camera key also flies the camera while photo mode holds the race. */
+    int pause_key = photo_key("MM3_PAUSE_KEY", 0x71, key, 0);
+    int picture_key = photo_key("MM3_PHOTO_KEY", 0x72, key, pause_key);
+    int hud_key = photo_key("MM3_HUD_KEY", 0x73, key, pause_key);
+    while (hud_key == picture_key || hud_key == pause_key || hud_key == key ||
            (hud_key >= 0x78 && hud_key <= 0x7A)) ++hud_key;
     (void)unused;
     fprintf(stderr, "[MM3_CHEAT] free camera %s (key 0x%02X), opponents' difficulty %d\n",
             camera ? "on" : "off", key, mm3_cheat_ai_level());
-    fprintf(stderr, "[MM3_CHEAT] photo mode %s (pause and fly key 0x%02X, picture key 0x%02X, hide HUD key 0x%02X)\n",
+    fprintf(stderr, "[MM3_CHEAT] photo mode %s (pause key 0x%02X, picture key 0x%02X, hide HUD key 0x%02X)\n",
             photos ? "on" : "off", pause_key, picture_key, hud_key);
     for (;;) {
-        int down = camera && xbox_FramebufferKeyDown(key);
+        int down = xbox_FramebufferKeyDown(key);
         if (down && !camera_was) InterlockedIncrement(&s_camera_presses);
         camera_was = (unsigned char)down;
         down = photos && xbox_FramebufferKeyDown(pause_key);

@@ -9,6 +9,7 @@
 
 extern int mm3_map_texture_role(uint32_t address);
 extern int mm3_pause_ui_active(void);
+extern int mm3_hud_hidden(void);   /* mm3_cheat_keys.c */
 
 /* The widescreen mod's 2D placement (mods.c installs mm3_hud_hooks as the
  * renderer's overlay hooks; widescreen.c says when a race HUD is up and where
@@ -204,8 +205,11 @@ static int place(const NvOverlayDraw *d, float *dx, float *squeeze, float *shift
     float narrow = d->narrow, gw = d->gw;
     uint32_t k, route_n = 0;
     int wide_x, tall, map_part, centered = 0, use_dx = 0;
+    /* Photo mode's hidden HUD (F4) is decided here at every shape: the
+     * renderer asks at 4:3 too while it is hidden (issue #59). */
+    int hide = mm3_hud_hidden(), wide = mm3_mod_on(MM3_MOD_WIDESCREEN) && narrow < 0.999f;
     const NvD3DAttrib *route_uv;
-    if (!mm3_mod_on(MM3_MOD_WIDESCREEN)) return 0;
+    if (!wide && !hide) return 0;
     route_uv = hud_active() && !d->reads_wide && d->attrib ? &d->attrib[2] : NULL;
     /* Tagged route quads can share a draw with the dimmer or other HUD
      * pieces. Exclude only their bounds from normal HUD classification. */
@@ -241,6 +245,14 @@ static int place(const NvOverlayDraw *d, float *dx, float *squeeze, float *shift
     if (s_hud_start[2] && fabsf(xlo - s_hud_start[0]) < 2.0f && fabsf(ylo - s_hud_start[1]) < 2.0f &&
         fabsf(xhi - s_hud_start[2]) < 2.0f && fabsf(yhi - s_hud_start[3]) < 2.0f)
         s_hud_seen = 1;
+    if (hud_active() && map_part == 1) s_hud_seen = 1;
+    /* Hidden HUD: the map and all 2D from it on, and map routes; never a
+     * pass across the whole canvas (fades), as the D3D11 renderer does. Only
+     * dropping draws that got a per-vertex shift left anchored pieces up. */
+    if (hide && hud_active() && !(wide_x && tall) &&
+        (map_part || route_n || s_hud_seen || (d->textured && hud_texture(d->tex))))
+        return NV_OVERLAY_DROP;
+    if (!wide) return 0;
     if (hud_active() && (map_part || !(wide_x && (!d->textured || d->reads_wide || route_n)))) {
         *squeeze = narrow;
         centered = mm3_pause_ui_active();

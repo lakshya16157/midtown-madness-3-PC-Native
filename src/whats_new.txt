@@ -1,3 +1,10 @@
+## 2.8.8
+- Photo mode (issue #59): F2 now only holds the race; the camera stays on your car. While the race is held, F8 (the free camera key) flies the camera, even with Free camera off or Xbox gameplay.
+- Fixed: after Alt-Tab back into the game, F2, F3, F4 and the other keys could stop working until you pressed Alt or Esc. Letting go of Alt no longer opens the window's hidden menu.
+- Fixed: F4 left most of the HUD on screen with the Vulkan renderer. It now hides the minimap, speedometer and the rest as in DirectX 11.
+- Racing wheels (issue #53): new Rotation box in the launcher (Controls, Racing wheel). Enter how far your wheel turns lock to lock (900 on many wheels) and the game steers fully at 90 degrees each way, instead of needing the wheel's whole turn.
+- The launcher and F10 window sizes now include more 4:3 sizes (640 x 480 up to 2880 x 2160) for screenshots in the Xbox's shape (issue #58). Set Aspect ratio to 4:3 or Auto with them.
+
 ## 2.8.7
 - Racing wheels: fixed pedals that 2.8.6 broke on some wheels (issue #53). Before a wheel sends its first reading the game sees every axis half way, and 2.8.6 took that as where the pedals rest, so a released pedal read fully pressed. A pedal now waits until it reads near one end of its axis and rests there.
 - Racing wheels: the log names an axis only once it moves across most of its range, so the first reading no longer shows up as a move.

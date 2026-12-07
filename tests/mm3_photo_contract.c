@@ -123,7 +123,12 @@ static void clock_contract(int network)
     a = read_clock(t + k_second);
     assert(a - hold == k_second / RATE);                                     /* a hundred-thousandth */
     draw();
-    assert(InterlockedCompareExchange(&s_active, 0, 0) && blocked);         /* the held race: the camera flies */
+    assert(!InterlockedCompareExchange(&s_active, 0, 0) && !blocked);       /* F2 alone: the camera stays (#59) */
+    _putenv_s("MM3_FREE_CAMERA", "0");                                       /* Xbox gameplay: no free camera of its own */
+    tap(0x77);                                                               /* yet F8 flies it while held */
+    draw();
+    assert(InterlockedCompareExchange(&s_active, 0, 0) && blocked);
+    _putenv_s("MM3_FREE_CAMERA", "");
     assert(read_clock(t + 11 * k_second) - hold == 11 * k_second / RATE);
     assert(a > hold && read_clock(t + 11 * k_second) > a);                  /* never backwards, never zero steps of time */
 

@@ -8,10 +8,11 @@
 #include <string.h>
 #include "mods.h"
 
-static int paused, widescreen = 1;
+static int paused, widescreen = 1, hud_hidden;
 static const uint32_t map_base = 0x823E3000u, map_marker = 0x8246A000u;
 int mm3_mod_on(int mod) { return mod != MM3_MOD_WIDESCREEN || widescreen; }
 int mm3_pause_ui_active(void) { return paused; }
+int mm3_hud_hidden(void) { return hud_hidden; }
 int mm3_map_texture_role(uint32_t address) {
     return address == map_base ? 1 : address == map_marker ? 2 : 0;
 }
@@ -171,12 +172,23 @@ static void route_contract(float aspect) {
     mm3_hud_hooks.sanitize_vertex_upload(copy, &submitted_uv, 2, 17, 4);
     assert(!memcmp(copy, "\0\0\0\0", 4)); /* Required even in 4:3. */
 }
+/* Photo mode F4: race HUD draws drop at any shape, 4:3 included; full-screen
+ * fades stay (issue #59). */
+static void hidden_contract(float aspect) {
+    seed(); widescreen = 0; hud_hidden = 1;
+    assert(box(50, 178, 320, 448, aspect, 1, 0, map_base).use_dx == NV_OVERLAY_DROP);
+    assert(box(400, 460, 40, 80, aspect, 1, 0, 777).use_dx == NV_OVERLAY_DROP);
+    assert(box(0, 640, 0, 480, aspect, 0, 0, 0).use_dx != NV_OVERLAY_DROP);
+    hud_hidden = 0;
+    assert(box(400, 460, 40, 80, aspect, 1, 0, 777).use_dx == 0);
+}
 int main(void) {
     assert(mm3_hud_hooks.vertex_alignment == mm3_render_vertex_alignment);
     static const float aspects[] = {1.6f, 16.0f/9.0f, 21.0f/9.0f};
     unsigned i;
     for (i = 0; i < sizeof aspects/sizeof aspects[0]; ++i) {
         map_contract(aspects[i]); pause_contract(aspects[i]); route_contract(aspects[i]);
+        hidden_contract(aspects[i]);
     }
     puts("PASS overlay: common map/marker anchor, centred pause caps, mixed route/HUD/dimmer draws, private UV cleanup and mod gating");
     return 0;

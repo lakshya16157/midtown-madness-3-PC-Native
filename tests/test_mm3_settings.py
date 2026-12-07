@@ -50,11 +50,12 @@ class SettingsTests(unittest.TestCase):
             path = Path(folder) / "launcher.ini"
             settings.write_ini({"MM3_WHEEL_ENABLED": 1, "MM3_WHEEL_DEVICE": "046D:C24F",
                                 "MM3_WHEEL_AXES": "-1, +4, -255", "MM3_WHEEL_FFB": 25,
-                                "MM3_SKIP_LAUNCHER": 1}, ["RECOMP_KEYMAP=A:5A"], path)
+                                "MM3_WHEEL_ROTATION": 900, "MM3_SKIP_LAUNCHER": 1}, ["RECOMP_KEYMAP=A:5A"], path)
             saved, others = settings.read_ini(path)
             self.assertEqual({key: saved[key] for key in settings.WHEEL_DEFAULTS},
                              {"MM3_WHEEL_ENABLED": "1", "MM3_WHEEL_DEVICE": "046d:c24f",
-                              "MM3_WHEEL_AXES": "-1,4,-255", "MM3_WHEEL_FFB": "25"})
+                              "MM3_WHEEL_AXES": "-1,4,-255", "MM3_WHEEL_FFB": "25",
+                              "MM3_WHEEL_ROTATION": "900"})
             self.assertEqual(saved["MM3_SKIP_LAUNCHER"], "1")
             self.assertEqual(others, ["RECOMP_KEYMAP=A:5A"])
 
@@ -66,7 +67,8 @@ class SettingsTests(unittest.TestCase):
                 ("MM3_WHEEL_AXES", "1,-1,3", "different axis numbers"),
                 ("MM3_WHEEL_AXES", "0,2,3", "different axis numbers"),
                 ("MM3_WHEEL_AXES", "1,2,-256", "different axis numbers"),
-                ("MM3_WHEEL_FFB", "26", "feedback strength")):
+                ("MM3_WHEEL_FFB", "26", "feedback strength"),
+                ("MM3_WHEEL_ROTATION", "3601", "rotation")):
             with self.subTest(key=key, invalid=invalid):
                 values = {key: invalid}
                 with self.assertRaisesRegex(ValueError, message):

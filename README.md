@@ -96,7 +96,7 @@ Spanish voices in Spanish.
 | Exhaust smoke from each car's own pipes (off by default) | Route line on the map, race arrow hidden |
 | Quit in the main menu, minimap compass pins hidden | Improved minimap, which shows more of the map at speed |
 | Softer car paint reflections | Opponents match your car (off by default) |
-| Photo mode: **F2** holds the race and flies the camera, **F3** saves a picture, **F4** hides the HUD | Car damage, from no damage to 3x (Xbox values by default) |
+| Photo mode: **F2** holds the race, **F8** then flies the camera, **F3** saves a picture, **F4** hides the HUD | Car damage, from no damage to 3x (Xbox values by default) |
 | HD HUD: speedometers, icons and arrows at 4x, made by Setup from your own disc | Your car's damage, on top of car damage: invulnerable to 3x (Xbox by default) |
 | | Opponents' difficulty 0 to 9 (5 = Xbox by default) |
 | | Opponents use full-detail cars, as yours does (off by default) |
@@ -158,8 +158,9 @@ While playing:
   only loads around your car). **F8** again goes back to the game's camera.
 - **Photo mode** (Gameplay mods tab, **Photo mode**, on by default, with either gameplay): **F2**
   in a race holds the whole race still, with no menu (cars, traffic, police and the race clock
-  stop; the game's own pause, **Start**, is unchanged), and the camera comes loose so you can
-  frame a shot:
+  stop; the game's own pause, **Start**, is unchanged). The camera stays on your car. While the
+  race is held, **F8** (the free camera's key) frees the camera to frame a shot, even with
+  **Free camera** off or Xbox gameplay; **F8** again puts it back:
   - **W/A/S/D** move, **Q/E** go down and up.
   - The **mouse** looks around, no button needed; the arrow keys turn too.
   - **Shift** moves faster, **Ctrl** slower.
@@ -171,8 +172,8 @@ While playing:
   `MM3_PHOTO_DIR` if set), at the window's size; a Windows chime confirms it. **F4** hides the
   race HUD (minimap, speedometer, name tags and the checkpoint arrow) for a clean picture and
   shows it again; it comes back by itself when the race ends. Menus are never hidden.
-  **F2** again puts the camera back on your car and the race goes on. The game gets no input
-  while the race is held, and the camera stays within 400 m of your car. Sounds keep playing,
+  **F2** again lets the race go on; a camera freed only for the hold goes back to your car. The
+  game gets no input while the camera flies, and it stays within 400 m of your car. Sounds keep playing,
   and **F2** does nothing with System Link on. `MM3_PAUSE_KEY`, `MM3_PHOTO_KEY` and
   `MM3_HUD_KEY` (Windows virtual-key numbers) change the keys.
 - **Opponents' difficulty** (Gameplay mods tab) sets how hard race opponents drive: **5** is
@@ -224,6 +225,11 @@ In the launcher's **Controls → Racing wheel** section, enable the wheel for Pl
 set the **Force feedback strength**. The wheel handles steering and separate accelerator and brake
 pedals. The game gives a thumbstick and the triggers a 20% dead zone. The wheel makes up for it, so
 small turns and light pedal presses register.
+
+Set **Rotation** to how far your wheel turns from lock to lock, as set in its driver (900 on many
+wheels). The game then steers fully at 90 degrees each way, and turning further holds full lock.
+Left blank, the wheel's whole turn steers, which suits 180 to 270 degree wheels. Enter a smaller
+number than your wheel's real rotation for quicker steering.
 
 Wheel buttons 1 to 10 press A, B, X, Y, Black, White, Start, Back and the left and right stick
 clicks, in that order. The wheel's hat is the d-pad. To choose your own, pick **Racing wheel

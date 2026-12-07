@@ -382,7 +382,8 @@ static void controllers_layout(HWND window)
     CHECK(status.bottom <= child_bounds(window, ID_BIND_LABEL).top);
     CHECK(child_bounds(window, ID_UNBIND).bottom < child_bounds(window, ID_WHEEL_ENABLED).top);
     CHECK(child_bounds(window, ID_WHEEL_DEVICE).bottom <= child_bounds(window, ID_STATUS).top);
-    CHECK(child_bounds(window, ID_WHEEL_FFB).right < child_bounds(window, ID_WHEEL_AXES).left);
+    CHECK(child_bounds(window, ID_WHEEL_FFB).right < child_bounds(window, ID_WHEEL_ROTATION).left);
+    CHECK(child_bounds(window, ID_WHEEL_ROTATION).right < child_bounds(window, ID_WHEEL_AXES).left);
     CHECK(child_bounds(window, ID_WHEEL_AXES).right < child_bounds(window, ID_WHEEL_DEVICE).left);
     text_fits(window, ID_PAD_STATUS); text_fits(window, ID_PAD_HINT);
     controller_summary_layout(window);
@@ -1129,6 +1130,7 @@ static DWORD WINAPI exercise(void *unused)
     SendMessageA(wheel, BM_CLICK, 0, 0);
     CHECK(help_contains(window, "Racing wheel") && IsWindowEnabled(GetDlgItem(window, ID_WHEEL_FFB)));
     SetDlgItemTextA(window, ID_WHEEL_FFB, "15");
+    SetDlgItemTextA(window, ID_WHEEL_ROTATION, "900");
     SetDlgItemTextA(window, ID_WHEEL_AXES, "2,-1,3");
     SetDlgItemTextA(window, ID_WHEEL_DEVICE, "046d:c29b");
     /* Wheel buttons: a group of their own; capture waits for a wheel press (none here),
@@ -1462,6 +1464,7 @@ int main(int argc, char **argv)
     CHECK(!strcmp(getenv("RECOMP_WHEEL"), "046d:c29b"));
     CHECK(!strcmp(getenv("RECOMP_WHEEL_AXES"), "2,-1,3"));
     CHECK(!strcmp(getenv("RECOMP_WHEEL_FFB"), "15"));
+    CHECK(!strcmp(getenv("RECOMP_WHEEL_ROTATION"), "900"));
     CHECK(strstr(getenv("RECOMP_WHEEL_BUTTONS"), ",X:0,") != NULL);
     {   /* The sibling renderer inherits the process environment. */
         char wheel[32];
@@ -1474,7 +1477,7 @@ int main(int argc, char **argv)
     mm3_launcher_config_defaults(&config);
     CHECK(mm3_launcher_config_load(&config, error, sizeof error));
     CHECK(config.skip_launcher);
-    CHECK(config.wheel_enabled && config.wheel_ffb == 15 &&
+    CHECK(config.wheel_enabled && config.wheel_ffb == 15 && config.wheel_rotation == 900 &&
           !strcmp(config.wheel_device, "046d:c29b") && !strcmp(config.wheel_axes, "2,-1,3") &&
           !config.wheel_buttons[2] && config.wheel_buttons[0] == 1);
     CHECK(config.drive_keys[0] == 'W' && config.pad[0] == 15 && config.fov_degrees == 95);

@@ -14,7 +14,8 @@ static void clear_environment(void)
         "MM3_TIME_PERCENT", "MM3_AI_LEVEL", "MM3_FREE_CAMERA_KEY", "RECOMP_KEYMAP2", "MM3_DRIVE_KEYMAP2",
         "MM3_PLAYER1_INPUT", "MM3_PLAYER2_INPUT", "RECOMP_INPUT_P1", "RECOMP_INPUT_P2",
         "MM3_WHEEL_ENABLED", "MM3_WHEEL_DEVICE", "MM3_WHEEL_AXES", "MM3_WHEEL_FFB", "MM3_WHEEL_BUTTONS",
-        "RECOMP_WHEEL", "RECOMP_WHEEL_AXES", "RECOMP_WHEEL_FFB", "RECOMP_WHEEL_BUTTONS"};
+        "MM3_WHEEL_ROTATION", "RECOMP_WHEEL", "RECOMP_WHEEL_AXES", "RECOMP_WHEEL_FFB", "RECOMP_WHEEL_BUTTONS",
+        "RECOMP_WHEEL_ROTATION"};
     for (int i = 0; i < MM3_LAUNCH_OPTION_COUNT; ++i) assert(!_putenv_s(mm3_launcher_options[i].key, ""));
     for (int i = 0; i < (int)(sizeof extra / sizeof extra[0]); ++i) assert(!_putenv_s(extra[i], ""));
 }
@@ -29,7 +30,7 @@ int main(int argc, char **argv)
     mm3_launcher_config_defaults(&config);
     assert(mm3_launcher_config_valid(&config));
     assert(config.controller_count == 0);                            /* automatic */
-    assert(!config.wheel_enabled && !config.wheel_ffb && !*config.wheel_device &&
+    assert(!config.wheel_enabled && !config.wheel_ffb && !config.wheel_rotation && !*config.wheel_device &&
            !strcmp(config.wheel_axes, "1,-2,-3"));
     for (int i = 0; i < MM3_LAUNCHER_WHEEL_BUTTONS; ++i) assert(config.wheel_buttons[i] == i + 1);
     assert(config.damage_percent == 100 && config.own_damage_percent == 100);
@@ -153,6 +154,9 @@ int main(int argc, char **argv)
     assert(!mm3_launcher_config_assign(&config, "MM3_WHEEL_AXES", "1,-2,-256"));
     assert(mm3_launcher_config_assign(&config, "MM3_WHEEL_ENABLED", "1"));
     assert(mm3_launcher_config_assign(&config, "MM3_WHEEL_FFB", "15"));
+    assert(!mm3_launcher_config_assign(&config, "MM3_WHEEL_ROTATION", "3601"));
+    assert(!mm3_launcher_config_assign(&config, "MM3_WHEEL_ROTATION", "-1"));
+    assert(mm3_launcher_config_assign(&config, "MM3_WHEEL_ROTATION", "900") && config.wheel_rotation == 900);
     assert(mm3_launcher_config_assign(&config, "MM3_WHEEL_DEVICE", " 046D:C29B "));
     assert(!strcmp(config.wheel_device, "046d:c29b"));
     assert(mm3_launcher_config_assign(&config, "MM3_WHEEL_AXES", " +2 , -1, 3 "));
@@ -205,6 +209,7 @@ int main(int argc, char **argv)
     assert(!strcmp(getenv("RECOMP_WHEEL"), "046d:c29b"));
     assert(!strcmp(getenv("RECOMP_WHEEL_AXES"), "2,-1,3"));
     assert(!strcmp(getenv("RECOMP_WHEEL_FFB"), "15"));
+    assert(!strcmp(getenv("RECOMP_WHEEL_ROTATION"), "900"));
     assert(!strcmp(getenv("RECOMP_WHEEL_BUTTONS"), "A:7,B:2,X:8,Y:4,BLACK:5,WHITE:6,START:0,BACK:8,LS:9,RS:10"));
     assert(!_putenv_s("RECOMP_WHEEL", "1"));
     assert(!_putenv_s("RECOMP_WHEEL_AXES", "1,2,-3"));

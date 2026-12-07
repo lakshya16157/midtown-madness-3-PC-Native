@@ -10,10 +10,12 @@
 #include <stdlib.h>
 
 static const int mm3_fps_choices[] = {15, 30, 40, 45, 60, 90, 120};
-/* Windowed sizes; the monitor's own size is added when missing. */
+/* Windowed sizes; the monitor's own size is added when missing. The 4:3 ones
+ * (issue #58) show the Xbox's own frame shape. */
 static const int mm3_window_sizes[][2] = {
-    {800, 600}, {960, 540}, {1024, 768}, {1280, 720}, {1280, 800}, {1366, 768}, {1600, 900},
-    {1920, 1080}, {1920, 1200}, {2560, 1440}, {2560, 1600}, {3840, 2160}};
+    {640, 480}, {800, 600}, {960, 540}, {1024, 768}, {1152, 864}, {1280, 720}, {1280, 800}, {1280, 960},
+    {1366, 768}, {1400, 1050}, {1440, 1080}, {1600, 900}, {1600, 1200}, {1920, 1080}, {1920, 1200},
+    {1920, 1440}, {2048, 1536}, {2560, 1440}, {2560, 1600}, {2880, 2160}, {3840, 2160}};
 /* Internal resolution, as a multiple of the Xbox's 480 lines, smallest first; 0 is Automatic and
  * stays at the top. The menus name each by its vertical lines (480p, 720p, 1080p, 1440p, 2160p ...). */
 static const float mm3_scale_choices[] = {0.f, .5f, .75f, 1.f, 1.5f, 2.f, 2.25f, 3.f, 4.5f};

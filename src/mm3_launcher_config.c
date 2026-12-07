@@ -360,6 +360,7 @@ int mm3_launcher_config_valid(const MM3LauncherConfig *config)
     if (!config || config->skip_launcher < 0 || config->skip_launcher > 1 ||
         config->wheel_enabled < 0 || config->wheel_enabled > 1 ||
         config->wheel_ffb < 0 || config->wheel_ffb > 25 ||
+        config->wheel_rotation < 0 || config->wheel_rotation > 3600 ||
         !memchr(config->wheel_device, 0, sizeof config->wheel_device) || !wheel_device_valid(config->wheel_device) ||
         !memchr(config->wheel_axes, 0, sizeof config->wheel_axes) ||
         !wheel_axes_format(config->wheel_axes, axes, sizeof axes) || strcmp(config->wheel_axes, axes) ||
@@ -416,6 +417,8 @@ int mm3_launcher_config_assign(MM3LauncherConfig *config, const char *key, const
         return integer(value, 0, 1, &config->wheel_enabled);
     if (!strcmp(key, "MM3_WHEEL_FFB"))
         return integer(value, 0, 25, &config->wheel_ffb);
+    if (!strcmp(key, "MM3_WHEEL_ROTATION"))
+        return integer(value, 0, 3600, &config->wheel_rotation);
     if (!strcmp(key, "MM3_WHEEL_DEVICE")) {
         char device[sizeof config->wheel_device] = {0};
         value += strspn(value, " \t");
@@ -661,8 +664,9 @@ int mm3_launcher_config_save(const MM3LauncherConfig *config, char *error, size_
                 SETTINGS_REVISION) < 0) failed = 1;
     if (fprintf(file, "MM3_SKIP_LAUNCHER=%d\n", config->skip_launcher) < 0) failed = 1;
     wheel_buttons_format(wheel_buttons, sizeof wheel_buttons, config->wheel_buttons);
-    if (fprintf(file, "MM3_WHEEL_ENABLED=%d\nMM3_WHEEL_FFB=%d\nMM3_WHEEL_DEVICE=%s\nMM3_WHEEL_AXES=%s\nMM3_WHEEL_BUTTONS=%s\n",
-                config->wheel_enabled, config->wheel_ffb, config->wheel_device, config->wheel_axes, wheel_buttons) < 0) failed = 1;
+    if (fprintf(file, "MM3_WHEEL_ENABLED=%d\nMM3_WHEEL_FFB=%d\nMM3_WHEEL_ROTATION=%d\nMM3_WHEEL_DEVICE=%s\nMM3_WHEEL_AXES=%s\nMM3_WHEEL_BUTTONS=%s\n",
+                config->wheel_enabled, config->wheel_ffb, config->wheel_rotation, config->wheel_device, config->wheel_axes,
+                wheel_buttons) < 0) failed = 1;
     for (int i = 0; i < MM3_LAUNCH_OPTION_COUNT; ++i)
         if (fprintf(file, "%s=%d\n", mm3_launcher_options[i].key, config->option[i]) < 0) failed = 1;
     if (fprintf(file, "MM3_DAMAGE_PERCENT=%d\nMM3_OWN_DAMAGE_PERCENT=%d\n",
@@ -700,7 +704,8 @@ int mm3_launcher_config_startup(MM3LauncherConfig *config, char *error, size_t c
                                        "MM3_DAMAGE_PERCENT", "MM3_OWN_DAMAGE_PERCENT",
                                        "MM3_AI_LEVEL", "MM3_FREE_CAMERA_KEY", "RECOMP_KEYMAP2", "MM3_DRIVE_KEYMAP2",
                                        "MM3_PLAYER1_INPUT", "MM3_PLAYER2_INPUT", "MM3_WHEEL_ENABLED",
-                                       "MM3_WHEEL_FFB", "MM3_WHEEL_DEVICE", "MM3_WHEEL_AXES", "MM3_WHEEL_BUTTONS"};
+                                       "MM3_WHEEL_FFB", "MM3_WHEEL_DEVICE", "MM3_WHEEL_AXES", "MM3_WHEEL_BUTTONS",
+                                       "MM3_WHEEL_ROTATION"};
     int loaded;
     mm3_launcher_config_defaults(config);
     loaded = mm3_launcher_config_load(config, error, capacity);
@@ -749,6 +754,10 @@ int mm3_launcher_config_apply(const MM3LauncherConfig *config, char *error, size
         if (enabled && !getenv("RECOMP_WHEEL_FFB")) {
             snprintf(number, sizeof number, "%d", config->wheel_ffb);
             SET("RECOMP_WHEEL_FFB", number);
+        }
+        if (enabled && !getenv("RECOMP_WHEEL_ROTATION")) {
+            snprintf(number, sizeof number, "%d", config->wheel_rotation);
+            SET("RECOMP_WHEEL_ROTATION", number);
         }
     }
     for (int i = 0; i < MM3_LAUNCH_OPTION_COUNT; ++i) {

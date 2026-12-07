@@ -26,6 +26,7 @@ WHEEL_DEFAULTS = {
     "MM3_WHEEL_DEVICE": "",
     "MM3_WHEEL_AXES": "1,-2,-3",
     "MM3_WHEEL_FFB": 0,
+    "MM3_WHEEL_ROTATION": 0,
 }
 
 # (key, label, default) in MM3LauncherOption order; mm3_launcher_options in the C source is the reference.
@@ -224,6 +225,12 @@ def wheel_values(values, *, strict=False):
         out["MM3_WHEEL_FFB"] = int(strength)
     elif strict:
         raise ValueError("Enter a feedback strength from 0 to 25.")
+
+    rotation = str(values.get("MM3_WHEEL_ROTATION", out["MM3_WHEEL_ROTATION"])).strip() or "0"
+    if re.fullmatch(r"[0-9]{1,4}", rotation) and int(rotation) <= 3600:
+        out["MM3_WHEEL_ROTATION"] = int(rotation)
+    elif strict:
+        raise ValueError("Enter the wheel's rotation from 0 to 3600 degrees (0 steers with the whole wheel).")
     return out
 
 
@@ -324,6 +331,7 @@ def window():
     wheel_device = tk.StringVar(value=values["MM3_WHEEL_DEVICE"])
     wheel_axes = [tk.StringVar(value=axis) for axis in values["MM3_WHEEL_AXES"].split(",")]
     wheel_ffb = tk.StringVar(value=str(values["MM3_WHEEL_FFB"]))
+    wheel_rotation = tk.StringVar(value=str(values["MM3_WHEEL_ROTATION"]))
     peers = tk.StringVar(value=values["RECOMP_NET_PEERS"])
     profile = tk.StringVar(value=display["MM3_PERFORMANCE_PROFILE"])
     scales = scale_choices(display["RECOMP_RENDER_SCALE"])
@@ -424,13 +432,17 @@ def window():
     ttk.Label(wheel, text="Device ID (VID:PID)").grid(row=1, column=0, sticky="w", padx=(0, 6))
     ttk.Entry(wheel, textvariable=wheel_device, width=10).grid(row=1, column=1, sticky="w", padx=(0, 16))
     ttk.Label(wheel, text="Feedback strength (%)").grid(row=1, column=2, sticky="w", padx=(0, 6))
-    ttk.Spinbox(wheel, from_=0, to=25, textvariable=wheel_ffb, width=5).grid(row=1, column=3, sticky="w")
+    ttk.Spinbox(wheel, from_=0, to=25, textvariable=wheel_ffb, width=5).grid(row=1, column=3, sticky="w", padx=(0, 16))
+    ttk.Label(wheel, text="Rotation (degrees)").grid(row=1, column=4, sticky="w", padx=(0, 6))
+    ttk.Entry(wheel, textvariable=wheel_rotation, width=6).grid(row=1, column=5, sticky="w")
     for index, (label, axis) in enumerate(zip(("Steering axis", "Accelerator axis", "Brake axis"), wheel_axes)):
         ttk.Label(wheel, text=label).grid(row=2, column=index * 2, sticky="w", padx=(0, 6), pady=4)
         ttk.Entry(wheel, textvariable=axis, width=5).grid(row=2, column=index * 2 + 1, sticky="w", padx=(0, 16))
     ttk.Label(wheel, wraplength=640, justify="left", text=(
         "A detected wheel uses Configuration C automatically. The game's Vibration option controls feedback. "
-        "Leave Device ID blank for automatic detection. Axis numbers start at 1. Use a minus sign to reverse an axis."
+        "Leave Device ID blank for automatic detection. Axis numbers start at 1. Use a minus sign to reverse an axis. "
+        "Rotation: how far the wheel turns lock to lock (900 on many wheels); the game then steers fully at 90 degrees "
+        "each way. 0 steers with the whole wheel."
     )).grid(row=3, column=0, columnspan=6, sticky="w")
 
     ttk.Label(players, wraplength=700, justify="left", text=(
@@ -466,6 +478,7 @@ def window():
             "MM3_WHEEL_DEVICE": wheel_device.get(),
             "MM3_WHEEL_AXES": ",".join(axis.get() for axis in wheel_axes),
             "MM3_WHEEL_FFB": wheel_ffb.get(),
+            "MM3_WHEEL_ROTATION": wheel_rotation.get(),
         }, strict=True))
         return merged
 

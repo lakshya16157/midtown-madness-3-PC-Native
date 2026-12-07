@@ -1,4 +1,4 @@
-/* The F8 free camera and the camera F2 flies while it holds the race
+/* The F8 free camera, also while F2 holds the race
  * (src/mm3_cheat_keys.c, src/mm3_free_camera.c) and the opponents'
  * difficulty (src/mm3_ai_difficulty.c), against the game's own view matrix
  * builder and a race AI's update. */
@@ -119,38 +119,40 @@ static void camera_contract(float hand)
            "flight stays within range, F8 again is the game's view and input\n", hand > 0 ? "left-handed" : "mirrored");
 }
 
-/* F2: the camera comes loose with the hold, the mouse looks without a button
- * (only with the game window in front), and it lands when the race runs. */
+/* F2 only holds the race (issue #59): the camera stays on the car until the
+ * free camera key. With the Free camera switch off (Xbox gameplay) that key
+ * works only while the race is held, and that flight lands when it runs. */
 static void hold_contract(void)
 {
     float game[16], m[16], p0[3], p[3];
     pose(0.3f, 0.0f, 1.0f);
     draw(game);
     assert(!InterlockedCompareExchange(&s_active, 0, 0) && !blocked);
-    frozen = 1; draw(m);
-    assert(InterlockedCompareExchange(&s_active, 0, 0) && blocked && s_from_hold && same(m, game));
+    frozen = 1; draw(m); draw(m);
+    assert(!InterlockedCompareExchange(&s_active, 0, 0) && !blocked && same(m, game));   /* F2 alone */
+    press_f8(); draw(m);
+    assert(InterlockedCompareExchange(&s_active, 0, 0) && blocked && !s_from_hold && same(m, game));
     eye(m, p0);
     held['W'] = 1; Sleep(50); draw(m); held['W'] = 0;
     eye(m, p);
     assert(fabsf(p[0] - p0[0]) + fabsf(p[2] - p0[2]) > 0.5f);   /* W flies while held */
-    press_f8(); draw(m);                                        /* the key puts it down for this hold */
+    frozen = 0; draw(m);
+    assert(InterlockedCompareExchange(&s_active, 0, 0) && blocked);   /* F8's own flight outlives the hold */
+    press_f8(); draw(m);
     assert(!InterlockedCompareExchange(&s_active, 0, 0) && !blocked && same(m, game));
-    draw(m);
+
+    _putenv_s("MM3_FREE_CAMERA", "0");
+    press_f8(); draw(m);
+    assert(!InterlockedCompareExchange(&s_active, 0, 0) && !blocked);   /* switched off: not while racing */
+    frozen = 1; draw(m);
     assert(!InterlockedCompareExchange(&s_active, 0, 0));
-    press_f8(); draw(m);                                        /* and up again */
-    assert(InterlockedCompareExchange(&s_active, 0, 0) && s_from_hold);
+    press_f8(); draw(m);                                        /* but while held */
+    assert(InterlockedCompareExchange(&s_active, 0, 0) && blocked && s_from_hold && same(m, game));
     frozen = 0; draw(m);                                        /* the race runs: back on the car */
     assert(!InterlockedCompareExchange(&s_active, 0, 0) && !blocked && same(m, game));
-    frozen = 1; draw(m);                                        /* the next hold flies again */
-    assert(InterlockedCompareExchange(&s_active, 0, 0));
-    frozen = 0; draw(m);
-    assert(!InterlockedCompareExchange(&s_active, 0, 0) && !blocked);
-    press_f8(); draw(m); frozen = 1; draw(m); frozen = 0; draw(m);
-    assert(InterlockedCompareExchange(&s_active, 0, 0) && !s_from_hold);   /* F8's own flight stays */
-    press_f8(); draw(m);
-    assert(!InterlockedCompareExchange(&s_active, 0, 0) && !blocked);
-    puts("PASS F2 hold: the camera comes loose at the game's view, W flies, the free camera key puts it down "
-         "for the hold, it lands when the race runs, an F8 flight outlives the hold");
+    _putenv_s("MM3_FREE_CAMERA", "");
+    puts("PASS F2 hold: the camera stays on the car, F8 flies it from the game's view, an F8 flight outlives "
+         "the hold; with Free camera off F8 flies only while held and lands when the race runs");
 }
 
 static void watchdog_contract(void)

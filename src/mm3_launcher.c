@@ -87,7 +87,7 @@ enum {
     ID_ANISO, ID_DRAW, ID_VIEW, ID_SHOW_FPS, ID_MINIMAP, ID_FOV, ID_PORT, ID_PEERS,
     ID_SCREEN, ID_ORIGINAL, ID_XBOX_GAMEPLAY, ID_DAMAGE, ID_NIGHT, ID_UPDATE, ID_OLDER,
     ID_PRESET, ID_TOOLS, ID_SKIP_LAUNCHER,
-    ID_WHEEL_ENABLED, ID_WHEEL_FFB, ID_WHEEL_AXES, ID_WHEEL_DEVICE,
+    ID_WHEEL_ENABLED, ID_WHEEL_FFB, ID_WHEEL_ROTATION, ID_WHEEL_AXES, ID_WHEEL_DEVICE,
     ID_HELP_TITLE, ID_HELP_VALUE, ID_HELP_BODY, ID_HELP_EFFECT, ID_REQUIRED,
     ID_PAD_SUMMARY, ID_PAD_HINT, ID_TAB_BAR, ID_OWN_DAMAGE, ID_AI_LEVEL, ID_CAMERA_KEY,
     ID_TITLE, ID_SUBTITLE, ID_GUIDE_HEAD1, ID_GUIDE_HEAD2, ID_PLAYER1, ID_PLAYER2, ID_GPU,
@@ -557,7 +557,7 @@ static void help_show(Launcher *ui, int id)
             "Put Quit in the main menu, in place of Sign In (Xbox Live, which no longer exists). Quit closes the game, as closing its window does. Off shows Sign In, as on the Xbox.",
             "Changes the gameplay. In Checkpoint and circuit races every opponent drives the same car as you, whichever car you pick. Career jobs keep their own cars. Off: the opponents get the game's own cars.",
             "In a race, the Free camera key flies the view away from your car: W/A/S/D or the left stick move, Q/E or the triggers go down and up, the arrows, right stick or mouse with its right button look. Shift/RB faster, Ctrl/LB slower. Your car gets no input meanwhile.",
-            "Photo mode. In a race, F2 holds everything still and flies the camera: W/A/S/D move, Q/E down and up, the mouse looks (or the sticks and triggers). F3 (pad A) saves a PNG to Pictures\\Midtown Madness 3, F4 (pad X) hides the HUD. F2 again goes back to your car. Off: these keys do nothing.",
+            "Photo mode. In a race, F2 holds everything still and F2 again lets it run. While held, the free camera key (F8) flies the camera: W/A/S/D move, Q/E down and up, the mouse looks. F3 (pad A) saves a PNG to Pictures\\Midtown Madness 3, F4 (pad X) hides the HUD. Off: these keys do nothing.",
             "Skips the logo and intro movies when the game starts, as if you pressed Start. Untick it to watch the intro every time. Story movies always play.",
             "Car paint mirrors the scene a little blurred, so lamps are soft glows rather than hard bright spots. Untick it for the sharp mirror of the Xbox, which makes the reflections on cars easier to see. The Original look is always sharp.",
             "Play with the Vulkan renderer, the one Linux and the Steam Deck use, instead of DirectX 11. Same game and settings; it starts mm3_recomp_vulkan.exe from the game folder. Untick it for DirectX 11 if something looks wrong, and please report it.",
@@ -741,6 +741,11 @@ static void help_show(Launcher *ui, int id)
             title = "Wheel feedback strength";
             body = "Set steering feedback from 0 to 25 percent: a centring spring while you drive, plus the game's vibration effects on compatible wheels.";
             effect = "Set this to 0 to keep the wheel motor idle.";
+            break;
+        case ID_WHEEL_ROTATION:
+            title = "Wheel rotation";
+            body = "Enter how far your wheel turns from lock to lock in degrees, as set in its driver (900 on many wheels). The game then steers fully at 90 degrees each way.";
+            effect = "Leave it blank to steer across the wheel's whole turn. Enter a smaller number for quicker steering.";
             break;
         case ID_WHEEL_AXES:
             title = "Wheel axes";
@@ -1368,6 +1373,9 @@ static void populate(Launcher *ui)
     set_checked(ui, ID_WHEEL_ENABLED, ui->config.wheel_enabled);
     snprintf(text, sizeof text, "%d", ui->config.wheel_ffb);
     SetWindowTextA(control(ui, ID_WHEEL_FFB), text);
+    if (ui->config.wheel_rotation) snprintf(text, sizeof text, "%d", ui->config.wheel_rotation);
+    else text[0] = 0;
+    SetWindowTextA(control(ui, ID_WHEEL_ROTATION), text);
     SetWindowTextA(control(ui, ID_WHEEL_AXES), ui->config.wheel_axes);
     SetWindowTextA(control(ui, ID_WHEEL_DEVICE), ui->config.wheel_device);
     wheel_fields_enable(ui);
@@ -1429,6 +1437,11 @@ static int read_controls(Launcher *ui, char *error, size_t capacity)
         char text[64];
         if (!read_integer(ui, ID_WHEEL_FFB, 0, 25, &ui->config.wheel_ffb)) {
             snprintf(error, capacity, "Enter a wheel feedback strength from 0 to 25 percent."); return 0;
+        }
+        GetWindowTextA(control(ui, ID_WHEEL_ROTATION), text, sizeof text);
+        if (!text[strspn(text, " \t")]) ui->config.wheel_rotation = 0;     /* blank: the whole wheel steers */
+        else if (!read_integer(ui, ID_WHEEL_ROTATION, 0, 3600, &ui->config.wheel_rotation)) {
+            snprintf(error, capacity, "Enter the wheel's rotation from 0 to 3600 degrees, or leave it blank."); return 0;
         }
         GetWindowTextA(control(ui, ID_WHEEL_AXES), text, sizeof text);
         if (!mm3_launcher_config_assign(&ui->config, "MM3_WHEEL_AXES", text)) {
@@ -1619,14 +1632,18 @@ static void controls_controls(Launcher *ui)
     push_button(ui, 1, "Clear selected binding", ID_UNBIND, 417, 458, 399, 30);
     add(ui, 1, "STATIC", "Select an action to bind. Escape cancels capture.", 0, -1, 42, 568, 345, 40);
     check(ui, 1, ID_WHEEL_ENABLED, "Enable racing wheel for player 1", 417, 510, 399);
-    label(ui, 1, "Feedback %", 417, 543, 108);
-    label(ui, 1, "Wheel axes", 533, 543, 128);
-    label(ui, 1, "USB ID (optional)", 669, 543, 147);
-    c = add(ui, 1, "EDIT", "", ES_AUTOHSCROLL | ES_NUMBER | WS_TABSTOP, ID_WHEEL_FFB, 417, 568, 108, 28);
+    label(ui, 1, "Feedback %", 417, 543, 84);
+    label(ui, 1, "Rotation", 509, 543, 84);
+    label(ui, 1, "Wheel axes", 601, 543, 100);
+    label(ui, 1, "USB ID", 709, 543, 107);
+    c = add(ui, 1, "EDIT", "", ES_AUTOHSCROLL | ES_NUMBER | WS_TABSTOP, ID_WHEEL_FFB, 417, 568, 84, 28);
     SendMessageA(c, EM_SETLIMITTEXT, 8, 0);
-    c = add(ui, 1, "EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, ID_WHEEL_AXES, 533, 568, 128, 28);
+    c = add(ui, 1, "EDIT", "", ES_AUTOHSCROLL | ES_NUMBER | WS_TABSTOP, ID_WHEEL_ROTATION, 509, 568, 84, 28);
+    SendMessageA(c, EM_SETLIMITTEXT, 8, 0);
+    SendMessageW(c, EM_SETCUEBANNER, 0, (LPARAM)L"Full");
+    c = add(ui, 1, "EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, ID_WHEEL_AXES, 601, 568, 100, 28);
     SendMessageA(c, EM_SETLIMITTEXT, 48, 0);
-    c = add(ui, 1, "EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, ID_WHEEL_DEVICE, 669, 568, 147, 28);
+    c = add(ui, 1, "EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, ID_WHEEL_DEVICE, 709, 568, 107, 28);
     SendMessageA(c, EM_SETLIMITTEXT, 48, 0);
     SendMessageW(c, EM_SETCUEBANNER, 0, (LPARAM)L"Automatic");
 }
@@ -1714,7 +1731,7 @@ static void gameplay_controls(Launcher *ui)
     }
     fixed = add(ui, 3, "STATIC", "Photos", 0, -1, 560, 474, 260, 26); SendMessageA(fixed, WM_SETFONT, (WPARAM)ui->section, TRUE);
     check(ui, 3, ID_OPTION + MM3_LAUNCH_PHOTO_MODE, option_caption(MM3_LAUNCH_PHOTO_MODE), 560, 502, 260);
-    label(ui, 3, "F2 pause/fly, F3 photo, F4 hide HUD", 560, 530, 260);
+    label(ui, 3, "F2 pause, F8 fly, F3 photo, F4 HUD", 560, 530, 260);
     fixed = add(ui, 3, "STATIC", "Difficulty", 0, -1, 560, 270, 260, 26);
     SendMessageA(fixed, WM_SETFONT, (WPARAM)ui->section, TRUE);
     c = combo(ui, 3, ID_DAMAGE, "Damage Dealt", 560, 300, 260);

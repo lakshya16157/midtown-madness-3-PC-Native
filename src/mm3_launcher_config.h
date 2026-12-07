@@ -66,6 +66,7 @@ typedef struct MM3LauncherConfig {
     int skip_launcher; /* Automatic launches go directly to the game. */
     int wheel_enabled;
     int wheel_ffb; /* Steering feedback strength in percent, 0..25. */
+    int wheel_rotation; /* The wheel's lock-to-lock degrees, 0..3600; 0 = the whole wheel steers. */
     char wheel_device[10]; /* Empty for automatic, or a USB VID:PID. */
     char wheel_axes[32]; /* Signed one-based steering, accelerator and brake axes. */
     /* The wheel's one-based button that presses each Xbox button (A, B, X, Y, Black,

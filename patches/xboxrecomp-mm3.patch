@@ -6290,10 +6290,10 @@ index 00000000..693c782c
 +#endif
 diff --git a/src/input/wheel_input.h b/src/input/wheel_input.h
 new file mode 100644
-index 00000000..a162750a
+index 00000000..b361df71
 --- /dev/null
 +++ b/src/input/wheel_input.h
-@@ -0,0 +1,500 @@
+@@ -0,0 +1,529 @@
 +/* Raw SDL wheel input and optional rumble-driven wheel effects. Included by
 + * xinput_device.c. Device state and SDL haptic calls share the host pad lock. */
 +#ifndef XBOXRECOMP_WHEEL_INPUT_H
@@ -6308,11 +6308,17 @@ index 00000000..a162750a
 +};
 +#define WHEEL_TARGETS ((int)(sizeof k_wheel_targets / sizeof k_wheel_targets[0]))
 +
++/* With the wheel's rotation known, the game steers fully at this much wheel
++ * turn, lock to lock: 90 degrees each way. A 900 degree wheel needed 450
++ * degrees each way before (issue #53). */
++#define WHEEL_FULL_LOCK 180
++
 +typedef struct HostWheelConfig {
 +    int enabled;
 +    Uint16 vendor, product;
 +    int steering, throttle, brake; /* one-based; a negative index inverts it */
 +    int force_percent;
++    int rotation; /* the wheel's lock-to-lock degrees, 0 unknown (RECOMP_WHEEL_ROTATION) */
 +    int buttons[WHEEL_TARGETS]; /* one-based wheel button per Xbox button, 0 none */
 +} HostWheelConfig;
 +
@@ -6414,6 +6420,7 @@ index 00000000..a162750a
 +    const char *axes = getenv("RECOMP_WHEEL_AXES");
 +    const char *force = getenv("RECOMP_WHEEL_FFB");
 +    const char *buttons = getenv("RECOMP_WHEEL_BUTTONS");
++    const char *rotation = getenv("RECOMP_WHEEL_ROTATION");
 +    (void)once; (void)param; (void)context;
 +    if (!selector || !*selector || !strcmp(selector, "0"))
 +        return TRUE;
@@ -6437,6 +6444,17 @@ index 00000000..a162750a
 +        else
 +            s_wheel_config.force_percent = (int)percent;
 +    }
++    if (rotation && *rotation) {
++        char *end;
++        long degrees = strtol(rotation, &end, 10);
++        if (*end || degrees < 0 || degrees > 3600)
++            fprintf(stderr, "[WHEEL] RECOMP_WHEEL_ROTATION expects 0 to 3600 degrees; the whole wheel steers\n");
++        else
++            s_wheel_config.rotation = (int)degrees;
++    }
++    if (s_wheel_config.rotation > WHEEL_FULL_LOCK)
++        fprintf(stderr, "[WHEEL] Wheel turns %d degrees: full steering at %d degrees each way\n",
++                s_wheel_config.rotation, WHEEL_FULL_LOCK / 2);
 +    s_wheel_config.enabled = 1;
 +    return TRUE;
 +}
@@ -6733,6 +6751,17 @@ index 00000000..a162750a
 +    return (SHORT)(v < 0 ? -m : m);
 +}
 +
++/* The steering axis spans the wheel's whole rotation; full steering comes at
++ * WHEEL_FULL_LOCK and turning further holds it. */
++static SHORT wheel_steer_range(SHORT v)
++{
++    long scaled;
++    if (s_wheel_config.rotation <= WHEEL_FULL_LOCK)
++        return v;
++    scaled = (long)v * s_wheel_config.rotation / WHEEL_FULL_LOCK;
++    return (SHORT)(scaled > 32767 ? 32767 : scaled < -32767 ? -32767 : scaled);
++}
++
 +static BYTE wheel_pedal_out(BYTE v)
 +{
 +    return v ? (BYTE)(WHEEL_BUTTON_DEAD + (v * (255 - WHEEL_BUTTON_DEAD) + 254) / 255) : 0;
@@ -6751,7 +6780,7 @@ index 00000000..a162750a
 +        if (controls) {
 +            state->active = 1;
 +            wheel_read_axis(s_wheel_config.steering, &state->steer);
-+            state->steer = wheel_steer_out(state->steer);
++            state->steer = wheel_steer_out(wheel_steer_range(state->steer));
 +            state->throttle = wheel_pedal_out(throttle);
 +            state->brake = wheel_pedal_out(brake);
 +        }
@@ -15073,7 +15102,7 @@ index 3a78248c..b045ef1f 100644
              if (vk) xbox_InputKeySet(vk, 1);
              /* RECOMP_KEY_TRACE: each key as it arrives, edge-triggered. */
 diff --git a/src/video/fb_window_win32.c b/src/video/fb_window_win32.c
-index f5b517f0..2acc4685 100644
+index f5b517f0..decf3e33 100644
 --- a/src/video/fb_window_win32.c
 +++ b/src/video/fb_window_win32.c
 @@ -27,13 +27,14 @@ void *fbw_native_window(void)
@@ -15172,7 +15201,7 @@ index f5b517f0..2acc4685 100644
  static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
  {
      int consumed = fbw_host_overlay.message && fbw_host_overlay.message(h, m, w, l);
-@@ -59,6 +119,18 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
+@@ -59,6 +119,24 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
          return m == WM_SYSKEYDOWN || m == WM_SYSKEYUP ? DefWindowProcA(h, m, w, l) : 0;
      }
      switch (m) {
@@ -15186,12 +15215,18 @@ index f5b517f0..2acc4685 100644
 +            fbw_settings_handler(h);
 +            return 0;
 +        }
++        /* Alt let go alone (also on Alt-Tab back in: the Alt press was seen
++         * on the way out) opens the invisible window menu, whose loop takes
++         * every key until Esc or a click (issue #59). The window has no
++         * menu; Alt+Space (lParam ' ') still opens the system menu. */
++        if ((w & 0xFFF0) == SC_KEYMENU && l != ' ')
++            return 0;
 +        break;
 +
      case WM_SETCURSOR:
          if (LOWORD(l) == HTCLIENT && fbw_cursor_handler) {
              SetCursor(fbw_cursor_handler());
-@@ -80,6 +152,13 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
+@@ -80,6 +158,13 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
  
      case WM_KEYDOWN:
      case WM_SYSKEYDOWN:
@@ -15205,7 +15240,7 @@ index f5b517f0..2acc4685 100644
          if ((w == VK_RETURN && (l & (1 << 29))) || w == VK_F11) {
              if (!(l & (1 << 30)))       /* not auto-repeat */
                  fb_toggle_fullscreen(h);
-@@ -108,6 +187,7 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
+@@ -108,6 +193,7 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
  
      case WM_KEYUP:
      case WM_SYSKEYUP:
@@ -15213,7 +15248,7 @@ index f5b517f0..2acc4685 100644
          xbox_InputKeySet((int)w, 0);
          {
              int side = xbox_InputWin32SideVk((int)w, (uint32_t)l);
-@@ -149,21 +229,28 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
+@@ -149,21 +235,28 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
          }
          if (m == WM_LBUTTONDOWN && fbw_mouse_press_handler &&
              fbw_mouse_press_handler(fbw_mouse_x, fbw_mouse_y)) return 0;
@@ -15246,7 +15281,7 @@ index f5b517f0..2acc4685 100644
          return 0;
      case WM_ACTIVATEAPP:
          InterlockedExchange(&fbw_inactive, w ? 0 : 1);
-@@ -175,41 +262,78 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
+@@ -175,41 +268,78 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
  static DWORD WINAPI fb_thread(LPVOID unused)
  {
      HWND hwnd;
@@ -15279,7 +15314,10 @@ index f5b517f0..2acc4685 100644
          wc.lpszClassName = "XboxRecompFramebuffer";
 -        RegisterClassA(&wc);
 +        RegisterClassExA(&wc);
-+    }
+     }
+-    if (!SystemParametersInfoA(SPI_GETWORKAREA, 0, &work, 0))
+-        memset(&work, 0, sizeof work);
+-    fbw_initial_size(work.right - work.left, work.bottom - work.top, &cw, &ch);
 +    /* The target display (the launcher's Screen) sizes the window and, when
 +     * chosen by name, holds it: open centred in its work area, so borderless
 +     * fullscreen -- which fills the window's display -- fills that one too.
@@ -15289,10 +15327,7 @@ index f5b517f0..2acc4685 100644
 +    if (!GetMonitorInfoA(xbox_FramebufferTargetMonitor(), (MONITORINFO *)&target)) {
 +        target.szDevice[0] = 0;
 +        memset(&target.rcWork, 0, sizeof target.rcWork);
-     }
--    if (!SystemParametersInfoA(SPI_GETWORKAREA, 0, &work, 0))
--        memset(&work, 0, sizeof work);
--    fbw_initial_size(work.right - work.left, work.bottom - work.top, &cw, &ch);
++    }
 +    fbw_initial_size(target.rcWork.right - target.rcWork.left,
 +                     target.rcWork.bottom - target.rcWork.top, &cw, &ch);
      r.left = 0; r.top = 0; r.right = cw; r.bottom = ch;
@@ -22386,7 +22421,7 @@ index f4432e75..36aebc0c 100644
 +void nv2a_d3d_hold_frame(void) {}
  #endif
 diff --git a/src/video/nv2a_d3d11.h b/src/video/nv2a_d3d11.h
-index 6af965b5..2ab2bc21 100644
+index 6af965b5..6a340872 100644
 --- a/src/video/nv2a_d3d11.h
 +++ b/src/video/nv2a_d3d11.h
 @@ -16,13 +16,16 @@
@@ -22406,7 +22441,7 @@ index 6af965b5..2ab2bc21 100644
      uint32_t pitch;         /* linear formats */
      uint32_t levels;
      uint32_t cube;
-@@ -97,7 +100,22 @@ void nv2a_d3d_get_present_rect(float present[4]);
+@@ -97,13 +100,31 @@ void nv2a_d3d_get_present_rect(float present[4]);
  int  nv2a_d3d_init(void);
  int  nv2a_d3d_active(void);
  
@@ -22430,7 +22465,17 @@ index 6af965b5..2ab2bc21 100644
  float nv2a_d3d_display_aspect(void);
  /* Screen-space (w = 1) 2D on a widened target spans the display. A title's
   * hooks can place it otherwise: place() may set *squeeze (the target's 4:3
-@@ -126,11 +144,8 @@ typedef struct {
+  * width fraction keeps 4:3 proportions about the centre), *shift (moves it
+  * that far, in squeezed widths, toward an edge), or fill dx (guest pixels
+- * per vertex, indexed by vertex - lo; NULL when unavailable) and return 1. */
++ * per vertex, indexed by vertex - lo; NULL when unavailable) and return 1.
++ * NV_OVERLAY_DROP skips the draw (a hidden HUD); while the HUD is hidden
++ * (nv2a_d3d_set_hud_hidden) place() is asked on any target shape. */
++#define NV_OVERLAY_DROP (-1)
+ typedef struct {
+     const float (*pos)[4];  /* screen position by vertex - lo */
+     const uint32_t *idx;
+@@ -126,11 +147,8 @@ typedef struct {
       * target. Do not change guest RAM or write outside the copied attribute. */
      void (*sanitize_vertex_upload)(uint8_t *copy, const NvD3DAttrib *attrib,
                                     unsigned attribute, uint32_t lo, uint32_t count);
@@ -22444,7 +22489,7 @@ index 6af965b5..2ab2bc21 100644
      int (*cubic_filter_0)(const NvD3DState *state, int source_is_target, uint32_t levels);
      /* Optional host-UI policy, on the executor thread: called at flips with
       * idle_ms=0 and during idle scanout with elapsed time since the last flip.
-@@ -160,6 +175,162 @@ typedef struct {
+@@ -160,6 +178,162 @@ typedef struct {
  } NvHostTarget;
  int nv2a_d3d_host_draw(const NvD3DState *state,
                       int (*draw)(const NvHostTarget *, void *), void *user);
@@ -22607,7 +22652,7 @@ index 6af965b5..2ab2bc21 100644
  
  /* NV097_CLEAR_SURFACE: flags as the method's parameter, rect inclusive. */
  void nv2a_d3d_clear(const NvD3DState *st, uint32_t flags, uint32_t color,
-@@ -168,6 +339,9 @@ void nv2a_d3d_clear(const NvD3DState *st, uint32_t flags, uint32_t color,
+@@ -168,6 +342,9 @@ void nv2a_d3d_clear(const NvD3DState *st, uint32_t flags, uint32_t color,
  
  /* The title finished a frame in this surface: put it on screen. */
  void nv2a_d3d_flip(uint32_t surface_addr, uint32_t pitch);
@@ -22617,7 +22662,7 @@ index 6af965b5..2ab2bc21 100644
  
  /* A new pushbuffer segment is about to execute. */
  void     nv2a_d3d_kick(void);
-@@ -176,6 +350,13 @@ void     nv2a_d3d_kick(void);
+@@ -176,6 +353,13 @@ void     nv2a_d3d_kick(void);
  void     nv2a_d3d_zpass_enable(int on);
  void     nv2a_d3d_zpass_clear(void);
  uint32_t nv2a_d3d_zpass_read(void);
@@ -22631,7 +22676,7 @@ index 6af965b5..2ab2bc21 100644
  
  /* RECOMP_D3D_PROFILE stage accounting (slot 0 = vertex processing). */
  int  nv2a_d3d_prof_enabled(void);
-@@ -185,6 +366,21 @@ int  nv2a_d3d_writeback_busy(void);
+@@ -185,6 +369,21 @@ int  nv2a_d3d_writeback_busy(void);
  /* spike_sampler.c: the thread whose time a spike report breaks down. */
  void recomp_sampler_watch_current_thread(void);
  void recomp_sampler_report(double ms);
@@ -23782,7 +23827,7 @@ index e40d0bcf..b197e109 100644
  
  static uint32_t surface_color_bpp(uint32_t fmt)
 diff --git a/src/video/nv2a_sdlgpu.c b/src/video/nv2a_sdlgpu.c
-index fffccd5f..cd4caee4 100644
+index fffccd5f..8ba54ed7 100644
 --- a/src/video/nv2a_sdlgpu.c
 +++ b/src/video/nv2a_sdlgpu.c
 @@ -43,9 +43,12 @@
@@ -25726,7 +25771,7 @@ index fffccd5f..cd4caee4 100644
  uint32_t nv2a_d3d_zpass_read(void)
  {
      double px;
-@@ -2427,6 +3747,9 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
+@@ -2427,12 +3747,15 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
      /* Room for this draw's data in the current command buffer, or a new one. */
      if (need > VB_BYTES - s_vpos || ib_bytes > IB_BYTES - s_ipos)
          submit(NULL);
@@ -25736,19 +25781,24 @@ index fffccd5f..cd4caee4 100644
  
      t_draw = s_prof_on > 0 ? qpc() : 0;
      s_prof_draws++;
-@@ -2456,6 +3779,11 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
+     if (!setup_pipeline(st, topology, &s, &gw, &gh, &zmax, 1))
+         return;
+-    if (pos && s && s->sx > s->sy * 1.001f && s_overlay.place) {
++    if (pos && s && s_overlay.place && (s->sx > s->sy * 1.001f || InterlockedCompareExchange(&s_hud_hidden, 0, 0))) {
+         float xlo = 1e30f, xhi = -1e30f, ylo = 1e30f, yhi = -1e30f;
+         uint32_t k;
+         int flat = 1;
+@@ -2456,6 +3779,9 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
              d.x0 = xlo; d.y0 = ylo; d.x1 = xhi; d.y1 = yhi;
              d.tex = s_draw_tex_addr; d.textured = s_draw_textured; d.reads_wide = s_draw_reads_wide;
              use_dx = s_overlay.place(&d, count <= dx_cap ? dx : NULL, &squeeze, &shift);
-+            /* Hidden HUD (photo mode): drop the flat overlay draws the
-+             * placement hook moved, never a pass across the whole canvas. */
-+            if (use_dx && InterlockedCompareExchange(&s_hud_hidden, 0, 0) &&
-+                !(xlo <= 1.0f && ylo <= 1.0f && xhi >= (float)gw - 1.0f && yhi >= (float)gh - 1.0f))
++            /* Hidden HUD (photo mode): the title names its HUD draws. */
++            if (use_dx == NV_OVERLAY_DROP)
 +                return;
          }
      }
  
-@@ -2481,6 +3809,11 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
+@@ -2481,6 +3807,11 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
                      s_overlay.sanitize_vertex_upload(p + uc.at[i][0] - s_vpos, &attr[i], i, lo, count);
      }
      uc.info[2] = 0xFFFFFFFFu;
@@ -25760,7 +25810,7 @@ index fffccd5f..cd4caee4 100644
      if (use_dx) {
          memcpy(p + at, dx, count * 4);
          uc.info[2] = s_vpos + at;
-@@ -2501,9 +3834,22 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
+@@ -2501,9 +3832,22 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
              uc.info[0] = start;
          }
          /* Every slot the vertex shader declares gets data at least once per
@@ -25786,7 +25836,7 @@ index fffccd5f..cd4caee4 100644
          rec_uniform(0, 1, s_zero_block, sizeof s_zero_block);
      }
      uc.map[0] = 2.0f / (float)gw;
-@@ -2520,6 +3866,11 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
+@@ -2520,6 +3864,11 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
      rec_uniform(0, 0, &uc, sizeof uc);
      rec_uniform(1, 0, s_zero_block, sizeof s_zero_block);
      draw_op(OP_DRAWI, ni, first_index);
@@ -25798,7 +25848,7 @@ index fffccd5f..cd4caee4 100644
      s_vpos += (at + 255) & ~255u;
      s_ipos += (ib_bytes + 255) & ~255u;
      s_b.v1 = s_vpos;
-@@ -2586,6 +3937,10 @@ void nv2a_sdlgpu_zcount(const NvD3DState *st, Surface *s, uint32_t first_index,
+@@ -2586,6 +3935,10 @@ void nv2a_sdlgpu_zcount(const NvD3DState *st, Surface *s, uint32_t first_index,
      target(s->tex, &s->clear, s_cur_ds ? s_cur_ds->tex : NULL, s_cur_ds ? &s_cur_ds->clear : NULL);
  }
  
@@ -25809,7 +25859,7 @@ index fffccd5f..cd4caee4 100644
  static void zpass_collect(void)
  {
      SDL_GPUTransferBuffer *tb;
-@@ -2594,23 +3949,33 @@ static void zpass_collect(void)
+@@ -2594,23 +3947,33 @@ static void zpass_collect(void)
      SDL_GPUTextureTransferInfo info;
      uint32_t levels = 1, m, lw, lh;
      SDL_GPUTexture *sum;
@@ -25850,7 +25900,7 @@ index fffccd5f..cd4caee4 100644
      memset(&r, 0, sizeof r);
      memset(&info, 0, sizeof info);
      r.texture = sum; r.mip_level = levels - 1; r.w = r.h = r.d = 1;
-@@ -2621,16 +3986,16 @@ static void zpass_collect(void)
+@@ -2621,16 +3984,16 @@ static void zpass_collect(void)
      if (fence) {
          float avg = 0;
          const float *v;
@@ -25870,7 +25920,7 @@ index fffccd5f..cd4caee4 100644
  }
  
  /* ------------------------------------------------------------------ clear */
-@@ -2677,7 +4042,6 @@ void nv2a_d3d_clear(const NvD3DState *st, uint32_t flags, uint32_t color,
+@@ -2677,7 +4040,6 @@ void nv2a_d3d_clear(const NvD3DState *st, uint32_t flags, uint32_t color,
      if (y1 >= gh) y1 = gh - 1;
      if (x0 > x1 || y0 > y1)
          return;
@@ -25878,7 +25928,7 @@ index fffccd5f..cd4caee4 100644
      pipe_key_plain(&k, SH_CLEAR_VS, SH_CLEAR_PS, s ? FMT_BGRA8 : FMT_NONE,
                     SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP);
      k.write_mask = (uint8_t)mask;
-@@ -2742,6 +4106,177 @@ static int s_wb_pending;
+@@ -2742,6 +4104,177 @@ static int s_wb_pending;
  static uint32_t s_wb_mask;
  static SDL_GPUFence *s_wb_fence;
  
@@ -26056,7 +26106,7 @@ index fffccd5f..cd4caee4 100644
  static void writeback_drop_surface(Surface *s)
  {
      unsigned slot = (unsigned)(s - s_surf);
-@@ -2780,7 +4315,7 @@ static int wb_surface_ok(const Surface *s)
+@@ -2780,7 +4313,7 @@ static int wb_surface_ok(const Surface *s)
  static int writeback_finish(int wait)
  {
      int i;
@@ -26065,7 +26115,7 @@ index fffccd5f..cd4caee4 100644
          /* Every copy was dropped while its fence was pending: release it. */
          if (s_wb_fence) {
              SDL_ReleaseGPUFence(s_dev, s_wb_fence);
-@@ -2791,7 +4326,7 @@ static int writeback_finish(int wait)
+@@ -2791,7 +4324,7 @@ static int writeback_finish(int wait)
      if (s_wb_fence) {
          if (!wait && !SDL_QueryGPUFence(s_dev, s_wb_fence))
              return 0;
@@ -26074,7 +26124,7 @@ index fffccd5f..cd4caee4 100644
          SDL_ReleaseGPUFence(s_dev, s_wb_fence);
          s_wb_fence = NULL;
      }
-@@ -2801,7 +4336,7 @@ static int writeback_finish(int wait)
+@@ -2801,7 +4334,7 @@ static int writeback_finish(int wait)
          const uint8_t *m;
          uint8_t *dst;
          uint32_t x, y, rowb;
@@ -26083,7 +26133,7 @@ index fffccd5f..cd4caee4 100644
          if (!(s_wb_mask & (1u << i)))
              continue;
          if (!wb_surface_ok(s) || k->w != s->w || k->h != s->h) {
-@@ -2814,16 +4349,19 @@ static int writeback_finish(int wait)
+@@ -2814,16 +4347,19 @@ static int writeback_finish(int wait)
              continue;
          k->pending = 0;
          s_wb_mask &= ~(1u << i);
@@ -26105,7 +26155,7 @@ index fffccd5f..cd4caee4 100644
              if (s->bpp == 4) {
                  if (amode < 0) {
                      memcpy(row, src, rowb);
-@@ -2843,15 +4381,39 @@ static int writeback_finish(int wait)
+@@ -2843,15 +4379,39 @@ static int writeback_finish(int wait)
              memcpy(s->shadow + (size_t)y * rowb, row, rowb);
          }
          SDL_UnmapGPUTransferBuffer(s_dev, k->tb);
@@ -26146,7 +26196,7 @@ index fffccd5f..cd4caee4 100644
      return 1;
  }
  
-@@ -2863,7 +4425,18 @@ static void writeback_surfaces(void)
+@@ -2863,7 +4423,18 @@ static void writeback_surfaces(void)
          enabled = !getenv("RECOMP_D3D_NO_WRITEBACK");
      if (!enabled)
          return;
@@ -26166,7 +26216,7 @@ index fffccd5f..cd4caee4 100644
      for (i = 0; i < MAX_SURFACES; i++) {
          Surface *s = &s_surf[i];
          WbSlot *k = &s_wb[i];
-@@ -2889,14 +4462,33 @@ static void writeback_surfaces(void)
+@@ -2889,14 +4460,33 @@ static void writeback_surfaces(void)
          r.w = s->w; r.h = s->h; r.d = 1;
          info.transfer_buffer = k->tb;
          SDL_DownloadFromGPUTexture(s_copy, &r, &info);
@@ -26202,7 +26252,7 @@ index fffccd5f..cd4caee4 100644
  }
  
  /* ---------------------------------------------------------------- present */
-@@ -2908,6 +4500,48 @@ static uint64_t s_last_present, s_last_flip;
+@@ -2908,6 +4498,48 @@ static uint64_t s_last_present, s_last_flip;
  static Surface *s_shown;
  
  /* Read a texture back and write it as a 24-bit BMP. */
@@ -26251,7 +26301,7 @@ index fffccd5f..cd4caee4 100644
  static void write_bmp(SDL_GPUTexture *tex, uint32_t w, uint32_t h, const char *path)
  {
      SDL_GPUTransferBufferCreateInfo ci = { SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, w * h * 4, 0 };
-@@ -2926,7 +4560,7 @@ static void write_bmp(SDL_GPUTexture *tex, uint32_t w, uint32_t h, const char *p
+@@ -2926,7 +4558,7 @@ static void write_bmp(SDL_GPUTexture *tex, uint32_t w, uint32_t h, const char *p
      copy_end();
      submit(&fence);
      if (fence) {
@@ -26260,7 +26310,7 @@ index fffccd5f..cd4caee4 100644
          SDL_ReleaseGPUFence(s_dev, fence);
      }
      if ((m = (const uint8_t *)SDL_MapGPUTransferBuffer(s_dev, tb, false)) != NULL) {
-@@ -2986,6 +4620,85 @@ static void capture_image(SDL_GPUTexture *tex, uint32_t w, uint32_t h)
+@@ -2986,6 +4618,85 @@ static void capture_image(SDL_GPUTexture *tex, uint32_t w, uint32_t h)
      remaining--;
  }
  
@@ -26346,7 +26396,7 @@ index fffccd5f..cd4caee4 100644
  /* Draw surface s (with the overlay in *pc) into a w x h target, letterboxed
   * to the display aspect when asked. */
  static void composite(SDL_GPUTexture *dst, uint32_t w, uint32_t h, Surface *s,
-@@ -3125,10 +4838,15 @@ static int present_kept_image(FlipPacing *pacing)
+@@ -3125,10 +4836,15 @@ static int present_kept_image(FlipPacing *pacing)
      if (!s_window || !s_kept) return 0;
      copy_end();
      flush_batch();
@@ -26364,7 +26414,7 @@ index fffccd5f..cd4caee4 100644
      RECOMP_PROFILE_END();
      if (sc) {
          SDL_GPUBlitInfo bi;
-@@ -3185,6 +4903,9 @@ static void present_surface(Surface *s, FlipPacing *pacing)
+@@ -3185,6 +4901,9 @@ static void present_surface(Surface *s, FlipPacing *pacing)
      composite(s_kept, w, h, s, &pc, 1);
      if (!getenv("RECOMP_CAPTURE_SURFACE"))
          capture_image(s_kept, w, h);
@@ -26374,7 +26424,7 @@ index fffccd5f..cd4caee4 100644
      if (present_kept_image(pacing))
          s->cpu_present_pending = 0;
  }
-@@ -3192,9 +4913,37 @@ static void present_surface(Surface *s, FlipPacing *pacing)
+@@ -3192,9 +4911,37 @@ static void present_surface(Surface *s, FlipPacing *pacing)
  /* The flip completes at the display's next vertical blank (see pace_vblank
   * in nv2a_d3d11.c): RECOMP_FPS_LIMIT=N sets the rate (default 60, 0 =
   * unpaced). The wait is SDL_DelayPrecise, then a short spin. */
@@ -26413,7 +26463,7 @@ index fffccd5f..cd4caee4 100644
      static int64_t next;
      int64_t now, freq = qpf();
      extern int xbox_FramebufferPaused(void);
-@@ -3203,16 +4952,18 @@ static void pace_vblank(void)
+@@ -3203,16 +4950,18 @@ static void pace_vblank(void)
          fbw_sdl_pump();
          next = 0;
      }
@@ -26436,7 +26486,7 @@ index fffccd5f..cd4caee4 100644
          if (remain > spin)
              SDL_DelayPrecise((Uint64)((double)(remain - spin) * 1e9 / (double)freq));
          while (qpc() < next) SDL_CPUPauseInstruction();
-@@ -3226,23 +4977,30 @@ static void display_config(int now)
+@@ -3226,23 +4975,30 @@ static void display_config(int now)
  {
      static uint32_t seen_w, seen_h, done_w, done_h;
      static uint64_t seen_at;
@@ -26470,7 +26520,7 @@ index fffccd5f..cd4caee4 100644
          scale = (float)atof(e);
      } else {
          const char *ss = getenv("RECOMP_SUPERSAMPLE");
-@@ -3267,6 +5025,11 @@ static void display_config(int now)
+@@ -3267,6 +5023,11 @@ static void display_config(int now)
      }
      s_scale = scale;
      s_aspect = aspect;
@@ -26482,7 +26532,7 @@ index fffccd5f..cd4caee4 100644
      fprintf(stderr, "[SDLGPU] rendering %ux%u (window %ux%u, aspect %.3f)\n",
              (uint32_t)(GUEST_W * s_scale * widen() + 0.5f), (uint32_t)(GUEST_H * s_scale + 0.5f),
              w, h, aspect);
-@@ -3303,12 +5066,25 @@ static Surface *scan_surface(uint32_t va, uint32_t pitch)
+@@ -3303,12 +5064,25 @@ static Surface *scan_surface(uint32_t va, uint32_t pitch)
      return s;
  }
  
@@ -26508,7 +26558,7 @@ index fffccd5f..cd4caee4 100644
      fbw_sdl_pump();
      if (s_overlay.frame) s_overlay.frame();
      s = surface_find(phys(surface_addr));
-@@ -3316,12 +5092,16 @@ void nv2a_d3d_flip_present(uint32_t surface_addr, uint32_t pitch, int show)
+@@ -3316,12 +5090,16 @@ void nv2a_d3d_flip_present(uint32_t surface_addr, uint32_t pitch, int show)
          s = scan_surface(surface_addr, pitch);
      s_shown = s;
      s_last_flip = SDL_GetTicks();
@@ -26526,7 +26576,7 @@ index fffccd5f..cd4caee4 100644
          if (s_prof_on > 0) {
              s_prof[PROF_WRITEBACK] += t1 - t0;
              s_prof[PROF_PRESENT] += qpc() - t1 - pacing.ticks;
-@@ -3348,11 +5128,23 @@ void nv2a_d3d_flip(uint32_t surface_addr, uint32_t pitch)
+@@ -3348,11 +5126,23 @@ void nv2a_d3d_flip(uint32_t surface_addr, uint32_t pitch)
   * timeout is a safety net. The semaphore is made by the title's thread before it raises its flag. */
  static SDL_Semaphore *s_request_done;
  
@@ -26550,7 +26600,7 @@ index fffccd5f..cd4caee4 100644
  }
  
  static void request_wait(SDL_AtomicInt *flag)
-@@ -3403,6 +5195,9 @@ void nv2a_d3d_tick(void)
+@@ -3403,6 +5193,9 @@ void nv2a_d3d_tick(void)
      if (s_init_state <= 0 && !nv2a_d3d_init())
          return;
      fbw_sdl_pump();
@@ -33048,7 +33098,7 @@ index 651ac4ce..8f591a74 100644
 +    add_test(NAME input_sdl_wheel_disabled COMMAND input_sdl_pad --wheel-disabled)
  endif()
 diff --git a/tests/input_sdl_pad/test_main.c b/tests/input_sdl_pad/test_main.c
-index 84b63982..e0958d7c 100644
+index 84b63982..44954fee 100644
 --- a/tests/input_sdl_pad/test_main.c
 +++ b/tests/input_sdl_pad/test_main.c
 @@ -1,5 +1,5 @@
@@ -33067,7 +33117,7 @@ index 84b63982..e0958d7c 100644
  int xbox_FramebufferHostInputCaptured(void) { return 0; }
  int xbox_FramebufferMouse(float *x, float *y) { *x = *y = 0; return 0; }
  void xbox_FramebufferSetMousePressHandler(int (*handler)(float, float)) { (void)handler; }
-@@ -41,7 +42,171 @@ static int wait_present(int want)
+@@ -41,7 +42,187 @@ static int wait_present(int want)
      return 0;
  }
  
@@ -33114,6 +33164,7 @@ index 84b63982..e0958d7c 100644
 +    SDL_SetJoystickVirtualAxis(js, 2, -32768); /* normal brake, released */
 +    SDL_UpdateJoysticks();
 +    CHECK(wait_wheel(1, &state));
++    CHECK(s_wheel_config.rotation == 180);
 +    CHECK(xbox_InputWheelConnected(0) && !xbox_InputWheelConnected(1));
 +    CHECK(state.Gamepad.sThumbLX == STEER_16000);
 +    CHECK(state.Gamepad.bAnalogButtons[XBOX_BUTTON_RTRIGGER] == 0);
@@ -33162,6 +33213,21 @@ index 84b63982..e0958d7c 100644
 +    CHECK(state.Gamepad.sThumbLX == 0 && state.Gamepad.bAnalogButtons[XBOX_BUTTON_LTRIGGER] == 0);
 +    xbox_InputSetBlocked(0);
 +    CHECK(xbox_InputGetState(0, &state) == ERROR_SUCCESS && state.Gamepad.sThumbLX == STEER_16000);
++
++    /* RECOMP_WHEEL_ROTATION=900: 90 degrees each way, a fifth of the axis,
++     * steers as far as the whole axis did; further holds full lock (#53). */
++    s_wheel_config.rotation = 900;
++    SDL_SetJoystickVirtualAxis(js, 1, 3200);
++    SDL_UpdateJoysticks();
++    CHECK(xbox_InputGetState(0, &state) == ERROR_SUCCESS && state.Gamepad.sThumbLX == STEER_16000);
++    SDL_SetJoystickVirtualAxis(js, 1, -20000);
++    SDL_UpdateJoysticks();
++    CHECK(xbox_InputGetState(0, &state) == ERROR_SUCCESS && state.Gamepad.sThumbLX == -32767);
++    s_wheel_config.rotation = 180;      /* a 180 degree wheel: unchanged */
++    SDL_SetJoystickVirtualAxis(js, 1, 16000);
++    SDL_UpdateJoysticks();
++    CHECK(xbox_InputGetState(0, &state) == ERROR_SUCCESS && state.Gamepad.sThumbLX == STEER_16000);
++    s_wheel_config.rotation = 0;
 +
 +    XBOX_INPUT_CAPABILITIES caps;
 +    XBOX_VIBRATION vibration = { 0x8000, 0x4000 };
@@ -33240,7 +33306,7 @@ index 84b63982..e0958d7c 100644
  {
      SDL_JoystickID id;
      SDL_Joystick *js;
-@@ -50,13 +215,23 @@ int main(void)
+@@ -50,13 +231,24 @@ int main(void)
      int16_t lx, ly, rx, ry;
      XBOX_VIBRATION vib = { 0x8000, 0x4000 };
  
@@ -33248,6 +33314,7 @@ index 84b63982..e0958d7c 100644
 +    _putenv_s("RECOMP_WHEEL", enabled ? "1" : "0");
 +    _putenv_s("RECOMP_WHEEL_AXES", "2,-1,3");
 +    _putenv_s("RECOMP_WHEEL_FFB", "15");
++    _putenv_s("RECOMP_WHEEL_ROTATION", "180");
 +    _putenv_s("RECOMP_KEYBOARD", "");
      SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
 -    CHECK(SDL_Init(SDL_INIT_GAMEPAD));
@@ -33265,7 +33332,7 @@ index 84b63982..e0958d7c 100644
  
      /* Buttons: SDL's positional south/east/west/north are XInput A/B/X/Y, shoulders and start map across. */
      SDL_SetJoystickVirtualButton(js, SDL_GAMEPAD_BUTTON_SOUTH, true);
-@@ -112,6 +287,8 @@ int main(void)
+@@ -112,6 +304,8 @@ int main(void)
  
      SDL_CloseJoystick(js);
      SDL_DetachVirtualJoystick(id);
