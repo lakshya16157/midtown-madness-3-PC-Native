@@ -238,8 +238,11 @@ static int place(const NvOverlayDraw *d, float *dx, float *squeeze, float *shift
     if (map_part != 1 && map_part != 2) map_part = 0;
     if (route_n == d->ni) map_part = 2;
     /* A HUD-atlas full-screen fade stays in gameplay; a separate background
-     * image marks a menu/loading screen reached from the race. */
-    if (!map_part && !route_n && tall && wide_x && d->textured && !d->reads_wide &&
+     * image marks a menu/loading screen reached from the race. Only for
+     * widescreen placement, as in the D3D11 renderer: at 4:3 (asked only
+     * while the HUD is hidden) the scene copy that starts each race frame
+     * reads as such an image, and the hidden HUD stayed up (issue #59). */
+    if (wide && !map_part && !route_n && tall && wide_x && d->textured && !d->reads_wide &&
         !s_frame_bg_tex && !hud_texture(d->tex))
         s_frame_bg_tex = d->tex;
     if (s_hud_start[2] && fabsf(xlo - s_hud_start[0]) < 2.0f && fabsf(ylo - s_hud_start[1]) < 2.0f &&

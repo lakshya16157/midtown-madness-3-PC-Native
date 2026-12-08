@@ -260,8 +260,9 @@ list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_002430FD)
 list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_001D7441)
 # F8 free camera: the race view's world-to-camera matrix (src/mm3_free_camera.c).
 list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_001EA16C)
-# F2 holds the race still: the engine timer's counter read (src/mm3_pause_clock.c).
-list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_0016FC89)
+# F2 holds the race still: the engine timer's counter read, and the averaged
+# frame time, so the hold starts and ends at once (src/mm3_pause_clock.c).
+list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_0016FC89 sub_001E6C87)
 # Opponents' difficulty: the race opponents' Normal driving state (src/mm3_ai_difficulty.c).
 list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_0014194C)
 # Lua natives this port adds to sub_0020646F's list (src/mm3_lua_natives.c).
@@ -899,7 +900,7 @@ set_property(SOURCE src/mm3_launcher.c APPEND PROPERTY COMPILE_DEFINITIONS MM3_L
 set_property(SOURCE src/mm3_launcher.c APPEND PROPERTY COMPILE_DEFINITIONS MM3_LAUNCHER_NETWORK=1)
 # The release this build belongs to: the launcher's title and the first log
 # line show it, so a report says which version it came from.
-set(MM3_VERSION "2.8.8")
+set(MM3_VERSION "2.8.9")
 set_property(SOURCE src/mm3_launcher.c src/main.c APPEND PROPERTY COMPILE_DEFINITIONS
     "MM3_VERSION=\"${MM3_VERSION}\"")
 if(WIN32)

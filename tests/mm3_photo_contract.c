@@ -46,6 +46,19 @@ void sub_0016FC89_original(void)                              /* the game's coun
     g_edx = (uint32_t)(counter >> 32);
     g_esp += 8;
 }
+static float frame_queue[8], frame_seconds;
+static int frame_at;
+void sub_001E6C87_original(void)                              /* the game's average of the last +0x6C frames */
+{
+    int i, n = (int)MEM32(g_edi + 0x6C);
+    float sum = 0.0f;
+    MEMF(g_edi + 0x4C) = frame_seconds;
+    frame_queue[frame_at] = frame_seconds;
+    frame_at = (frame_at + 1) % n;
+    for (i = 0; i < n; ++i) sum += frame_queue[i];
+    MEMF(g_edi + 0x54) = sum / (float)n;
+    g_esp += 4;
+}
 
 #include "../src/mm3_free_camera.c"
 #include "../src/mm3_pause_clock.c"
@@ -184,6 +197,38 @@ static void clock_contract(int network)
     assert(!mm3_pause_frozen());
     MEM8(0x429DB2) = 0;
     puts("PASS pause clock: the game's own pause menu takes over; F2 does not hold over it");
+}
+
+static float averaged(float seconds)                             /* one frame's averaged time */
+{
+    frame_seconds = seconds;
+    g_edi = 0x34000; g_esp = k_stack;
+    sub_001E6C87();
+    assert(g_esp == k_stack + 4);
+    return MEMF(0x34000 + 0x54);
+}
+
+static void average_contract(void)
+{
+    const float run = 1.0f / 60, still = run / RATE;
+    int i;
+    MEM32(0x34000 + 0x6C) = 8;                                               /* the game's queue of 8 frames */
+    MEMF(0x38618C) = 1.0f; MEMF(0x384EF4) = 0.0f;                            /* +0x70/+0x80: plain averaging */
+    for (i = 0; i < 12; ++i) averaged(run);                                  /* the race runs a while */
+    assert(fabsf(MEMF(0x34000 + 0x54) - run) < 1e-7f);
+    InterlockedExchange(&s_frozen, 1);
+    assert(averaged(still) == still);                                        /* held at the very next frame (#59) */
+    for (i = 0; i < 20; ++i) assert(averaged(still) == still);
+    InterlockedExchange(&s_frozen, 0);
+    for (i = 0; i < 8; ++i) assert(fabsf(averaged(run) - run) < 1e-7f);        /* runs at full speed at once */
+    assert(!s_held_in_queue && fabsf(averaged(run) - run) < 1e-7f);            /* then the game's own average */
+    InterlockedExchange(&s_frozen, 1);
+    MEMF(0x34000 + 0x80) = 1.0f;                                             /* a scaled step is the game's own */
+    averaged(still);
+    assert(MEMF(0x34000 + 0x54) != still);
+    MEMF(0x34000 + 0x80) = 0.0f;
+    InterlockedExchange(&s_frozen, 0);
+    puts("PASS frame time: a hold stops the race at the next frame and letting go runs it at full speed at once");
 }
 
 static int wait_for_file(const wchar_t *dir, wchar_t *found, size_t count)
@@ -399,6 +444,7 @@ int main(int argc, char **argv)
     if (argc > 1 && !strcmp(argv[1], "net")) { clock_contract(1); return 0; }
     keys_contract();
     clock_contract(0);
+    average_contract();
     photo_contract();
     hud_contract();
     return 0;

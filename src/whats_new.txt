@@ -1,3 +1,7 @@
+## 2.8.9
+- Photo mode (issue #59): F2 now stops the race at the very next frame and lets it go at full speed at once. Before, the race slowed down into the hold and sped up out of it over half a second.
+- Fixed: F4 did not hide the HUD at 4:3, with either renderer. It hides the minimap, speedometer and the rest at every aspect ratio now.
+
 ## 2.8.8
 - Photo mode (issue #59): F2 now only holds the race; the camera stays on your car. While the race is held, F8 (the free camera key) flies the camera, even with Free camera off or Xbox gameplay.
 - Fixed: after Alt-Tab back into the game, F2, F3, F4 and the other keys could stop working until you pressed Alt or Esc. Letting go of Alt no longer opens the window's hidden menu.

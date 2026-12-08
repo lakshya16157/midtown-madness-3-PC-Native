@@ -176,6 +176,8 @@ static void route_contract(float aspect) {
  * fades stay (issue #59). */
 static void hidden_contract(float aspect) {
     seed(); widescreen = 0; hud_hidden = 1;
+    /* The scene copy that starts a 4:3 race frame is no menu background. */
+    assert(box(0, 2560, 0, 1920, aspect, 1, 0, 0x80088000u).use_dx != NV_OVERLAY_DROP);
     assert(box(50, 178, 320, 448, aspect, 1, 0, map_base).use_dx == NV_OVERLAY_DROP);
     assert(box(400, 460, 40, 80, aspect, 1, 0, 777).use_dx == NV_OVERLAY_DROP);
     assert(box(0, 640, 0, 480, aspect, 0, 0, 0).use_dx != NV_OVERLAY_DROP);

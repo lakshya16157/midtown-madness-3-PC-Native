@@ -16569,7 +16569,7 @@ index 00000000..1cff3bfc
 +#endif /* NV2A_BLACK_FRAME_LOGIC_ONLY */
 +#endif /* NV2A_BLACK_FRAME_H */
 diff --git a/src/video/nv2a_d3d11.c b/src/video/nv2a_d3d11.c
-index f4432e75..36aebc0c 100644
+index f4432e75..b166b790 100644
 --- a/src/video/nv2a_d3d11.c
 +++ b/src/video/nv2a_d3d11.c
 @@ -19,9 +19,10 @@
@@ -20052,7 +20052,7 @@ index f4432e75..36aebc0c 100644
  /* ---------------------------------------------- vertex processing on the GPU
   *
   * Every draw runs ub_vs: it pulls the title's raw vertex arrays from a byte
-@@ -2894,19 +5238,112 @@ int nv2a_d3d_host_draw(const NvD3DState *st,
+@@ -2894,19 +5238,113 @@ int nv2a_d3d_host_draw(const NvD3DState *st,
   * shader compile, and no vertex is drawn from a CPU transform. */
  
  
@@ -20127,7 +20127,8 @@ index f4432e75..36aebc0c 100644
 +
 +int nv2a_d3d_widescreen(void)
 +{
-+    return fabsf(widen() - 1.0f) > 0.001f;
++    /* A hidden HUD is found by its screen positions, at 4:3 too (issue #59). */
++    return fabsf(widen() - 1.0f) > 0.001f || InterlockedCompareExchange(&s_hud_hidden, 0, 0);
 +}
 +
 +/* Bind ub_gs_line (or ub_gs_point) for a line (point) list into surface s:
@@ -20171,7 +20172,7 @@ index f4432e75..36aebc0c 100644
  
  void nv2a_d3d_get_present_rect(float present[4])
  {
-@@ -2930,12 +5367,31 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
+@@ -2930,12 +5368,31 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
      D3D11_MAPPED_SUBRESOURCE m;
      uint8_t *p;
      UINT total = 0, at = 0, ib_bytes = ni * 4;
@@ -20206,7 +20207,7 @@ index f4432e75..36aebc0c 100644
      memset(&uc, 0, sizeof uc);
      memcpy(uc.def, def, sizeof uc.def);
      /* Arrays: interleaved ones share one copied span. */
-@@ -2963,20 +5419,37 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
+@@ -2963,20 +5420,37 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
      }
      for (i = 0; i < ngrp; i++)
          total += (((grp[i].stride ? (count - 1) * grp[i].stride : 0) + grp[i].span) + 15) & ~15u;
@@ -20245,7 +20246,7 @@ index f4432e75..36aebc0c 100644
      }
      if (pos && s && s->sx > s->sy * 1.001f && s_overlay.place) {
          /* Screen-space 2D on a widened target spans the display unless the
-@@ -2995,7 +5468,8 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
+@@ -2995,7 +5469,8 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
          if (flat) {
              NvOverlayDraw d;
              if (count > dx_cap) {
@@ -20255,7 +20256,7 @@ index f4432e75..36aebc0c 100644
                  if (nd) { dx = nd; dx_cap = count; }
              }
              d.pos = pos; d.idx = idx; d.attrib = attr; d.ni = ni; d.lo = lo; d.count = count;
-@@ -3006,43 +5480,470 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
+@@ -3006,43 +5481,470 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
              use_dx = s_overlay.place(&d, count <= dx_cap ? dx : NULL, &squeeze, &shift);
          }
      }
@@ -20623,9 +20624,9 @@ index f4432e75..36aebc0c 100644
 -    if (!(p = ring_map(s_raw, &s_raw_pos, VB_BYTES, total + (use_dx ? count * 4 : 0), &m))) {
 +    if (suppress_map_base || hide_hud) {
 +        slow_frame_end(SF_DRAW_SCOPE, slow_draw);
-+        RECOMP_PROFILE_END();
-+        return;
-+    }
+         RECOMP_PROFILE_END();
+         return;
+     }
 +    if (map_clip_top > 0.0f && s_bound_scissors_valid && s_bound_scissor_count == 1) {
 +        D3D11_RECT r = s_bound_scissors[0];
 +        LONG top = (LONG)(map_clip_top * s_aa_y * s_cur_sy + 0.5f);
@@ -20636,9 +20637,9 @@ index f4432e75..36aebc0c 100644
 +     * batches keep tagged routes/names independent of ordinary HUD text. */
 +    if (total + (use_dx ? count * 4 : 0) + (use_dy ? count * 4 : 0) > VB_BYTES) {
 +        slow_frame_end(SF_DRAW_SCOPE, slow_draw);
-         RECOMP_PROFILE_END();
-         return;
-     }
++        RECOMP_PROFILE_END();
++        return;
++    }
 +    if (!s_raw_nooverwrite) s_raw_pos = 0;
 +    direct = indices_are_sequential(idx, ni, lo, hi, st->flat_shade);
 +    /* Indices go in the vertex ring's map when it is also the index buffer. */
@@ -20738,7 +20739,7 @@ index f4432e75..36aebc0c 100644
  
      uc.info[1] = program ? 1u : 0u;
      if (program) {
-@@ -3051,11 +5952,14 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
+@@ -3051,11 +5953,14 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
          const float (*consts)[4] = nv2a_vsh_constants(&cver);
          uc.info[0] = start;
          if (!prog || !consts) {
@@ -20755,7 +20756,7 @@ index f4432e75..36aebc0c 100644
                  RECOMP_PROFILE_END();
                  return;
              }
-@@ -3063,7 +5967,16 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
+@@ -3063,7 +5968,16 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
              s_prog_valid = 1;
          }
          if (!s_vconst_valid || cver != s_vconst_version) {
@@ -20773,7 +20774,7 @@ index f4432e75..36aebc0c 100644
                  RECOMP_PROFILE_END();
                  return;
              }
-@@ -3075,27 +5988,98 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
+@@ -3075,27 +5989,98 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
      uc.map[1] = 2.0f / (float)gh;
      uc.map[2] = 1.0f / (float)zmax;
      uc.map[3] = squeeze;
@@ -20879,7 +20880,7 @@ index f4432e75..36aebc0c 100644
      RECOMP_PROFILE_END();
  }
  
-@@ -3129,12 +6113,10 @@ void nv2a_d3d_clear(const NvD3DState *st, uint32_t flags, uint32_t color,
+@@ -3129,12 +6114,10 @@ void nv2a_d3d_clear(const NvD3DState *st, uint32_t flags, uint32_t color,
              mask |= D3D11_COLOR_WRITE_ENABLE_ALPHA;
      }
      if (!d) { zclear = sclear = 0; }
@@ -20892,7 +20893,7 @@ index f4432e75..36aebc0c 100644
      zf = (st->surface_format >> 4) & 0xF;
      unpack4(color, cc);
      if (s && (s->color_fmt & 0xF) == 0x3) {
-@@ -3146,7 +6128,10 @@ void nv2a_d3d_clear(const NvD3DState *st, uint32_t flags, uint32_t color,
+@@ -3146,7 +6129,10 @@ void nv2a_d3d_clear(const NvD3DState *st, uint32_t flags, uint32_t color,
      memset(cc + 4, 0, 16);
      cc[4] = zf == 1 ? (float)(zstencil & 0xFFFF) / 65535.0f
                      : (float)(zstencil >> 8) / 16777215.0f;
@@ -20904,7 +20905,7 @@ index f4432e75..36aebc0c 100644
      if (x1 >= gw) x1 = gw - 1;
      if (y1 >= gh) y1 = gh - 1;
      if (x0 > x1 || y0 > y1) {
-@@ -3157,18 +6142,20 @@ void nv2a_d3d_clear(const NvD3DState *st, uint32_t flags, uint32_t color,
+@@ -3157,18 +6143,20 @@ void nv2a_d3d_clear(const NvD3DState *st, uint32_t flags, uint32_t color,
      r.top = (LONG)(y0 * s_aa_y * s_cur_sy + 0.5f);
      r.right = (LONG)((x1 + 1) * s_aa_x * s_cur_sx + 0.5f);
      r.bottom = (LONG)((y1 + 1) * s_aa_y * s_cur_sy + 0.5f);
@@ -20931,7 +20932,7 @@ index f4432e75..36aebc0c 100644
      hitch_trace_report("clear_submit", trace_begin);
  }
  
-@@ -3191,8 +6178,259 @@ static int s_wb_pending;
+@@ -3191,8 +6179,259 @@ static int s_wb_pending;
  static uint32_t s_wb_mask;
  static ID3D11Query *s_wb_event;
  static int s_wb_event_pending;
@@ -21191,7 +21192,7 @@ index f4432e75..36aebc0c 100644
  
  /* A readback belongs to the surface that queued it, not the reusable cache
   * slot. A replacement of the same size must not inherit old GPU pixels. */
-@@ -3204,8 +6442,12 @@ static void writeback_drop_surface(Surface *s)
+@@ -3204,8 +6443,12 @@ static void writeback_drop_surface(Surface *s)
      s_wb_pending = s_wb_mask != 0;
      if (!s_wb_pending) {
          s_wb_event_pending = 0;
@@ -21204,7 +21205,7 @@ index f4432e75..36aebc0c 100644
      }
  }
  
-@@ -3287,6 +6529,7 @@ typedef struct {
+@@ -3287,6 +6530,7 @@ typedef struct {
      unsigned surfaces, copied_rows, cpu_rows;
      HRESULT query_hr;
      BOOL query_done;
@@ -21212,7 +21213,7 @@ index f4432e75..36aebc0c 100644
  } WbTraceParts;
  
  static void writeback_trace_parts(int wait, int64_t begin, const WbTraceParts *p)
-@@ -3298,35 +6541,126 @@ static void writeback_trace_parts(int wait, int64_t begin, const WbTraceParts *p
+@@ -3298,35 +6542,126 @@ static void writeback_trace_parts(int wait, int64_t begin, const WbTraceParts *p
      fprintf(stderr, "[HITCH] phase=readback_parts qpc_ms=%.3f start_qpc_ms=%.3f "
                      "duration_ms=%.3f thread=%lu wait=%d query_ms=%.3f map_ms=%.3f "
                      "copy_ms=%.3f unmap_ms=%.3f surfaces=%u copied_rows=%u cpu_rows=%u "
@@ -21343,7 +21344,7 @@ index f4432e75..36aebc0c 100644
              writeback_trace_parts(0, trace_begin, &parts);
              writeback_trace_finish(0, 1, trace_begin);
              return 0;
-@@ -3339,9 +6673,10 @@ static int writeback_finish(int wait)
+@@ -3339,9 +6674,10 @@ static int writeback_finish(int wait)
          Surface *s = &s_surf[i];
          WbSlot *k = &s_wb[i];
          D3D11_MAPPED_SUBRESOURCE m;
@@ -21356,7 +21357,7 @@ index f4432e75..36aebc0c 100644
          HRESULT hr;
          int64_t part_begin;
          if (!(s_wb_mask & (1u << i)))
-@@ -3363,12 +6698,15 @@ static int writeback_finish(int wait)
+@@ -3363,12 +6699,15 @@ static int writeback_finish(int wait)
          if (trace_begin) ++parts.surfaces;
          part_begin = trace_begin ? qpc() : 0;
          dst = (uint8_t *)guest(s->va);
@@ -21372,7 +21373,7 @@ index f4432e75..36aebc0c 100644
              /* A row the CPU changed since the executor last looked holds
               * writes made after this frame was submitted (the title runs
               * ahead): they win, and the next sync uploads them. */
-@@ -3379,13 +6717,13 @@ static int writeback_finish(int wait)
+@@ -3379,13 +6718,13 @@ static int writeback_finish(int wait)
              if (trace_begin) ++parts.copied_rows;
              if (s->bpp == 4) {
                  if (amode < 0) {
@@ -21389,7 +21390,7 @@ index f4432e75..36aebc0c 100644
                  for (x = 0; x < s->w; x++) {
                      uint32_t c = src[x];
                      o[x] = r565 ? (uint16_t)(((c >> 8) & 0xF800) | ((c >> 5) & 0x07E0) | ((c >> 3) & 0x1F))
-@@ -3394,7 +6732,11 @@ static int writeback_finish(int wait)
+@@ -3394,7 +6733,11 @@ static int writeback_finish(int wait)
                  }
              }
              memcpy(s->shadow + (size_t)y * rowb, row, rowb);
@@ -21401,7 +21402,7 @@ index f4432e75..36aebc0c 100644
          if (trace_begin) parts.copy += qpc() - part_begin;
          part_begin = trace_begin ? qpc() : 0;
          ID3D11DeviceContext_Unmap(s_ctx, (ID3D11Resource *)k->stage, 0);
-@@ -3402,7 +6744,12 @@ static int writeback_finish(int wait)
+@@ -3402,7 +6745,12 @@ static int writeback_finish(int wait)
      }
      RECOMP_PROFILE_END();
      s_wb_pending = left;
@@ -21415,7 +21416,7 @@ index f4432e75..36aebc0c 100644
      writeback_trace_parts(wait, trace_begin, &parts);
      writeback_trace_finish(wait, left, trace_begin);
      return !left;
-@@ -3410,22 +6757,26 @@ static int writeback_finish(int wait)
+@@ -3410,22 +6758,26 @@ static int writeback_finish(int wait)
  
  int nv2a_d3d_writeback_busy(void)
  {
@@ -21445,7 +21446,7 @@ index f4432e75..36aebc0c 100644
      RECOMP_PROFILE_BEGIN("D3D11 write-back issue");
      for (i = 0; i < MAX_SURFACES; i++) {
          Surface *s = &s_surf[i];
-@@ -3438,9 +6789,10 @@ static void writeback_surfaces(void)
+@@ -3438,9 +6790,10 @@ static void writeback_surfaces(void)
              continue;
          surface_resolve(s);
          if (scaled) {
@@ -21459,7 +21460,7 @@ index f4432e75..36aebc0c 100644
              ID3D11DeviceContext_CopyResource(s_ctx, (ID3D11Resource *)k->stage,
                                               (ID3D11Resource *)k->down);
          } else {
-@@ -3461,9 +6813,11 @@ static void writeback_surfaces(void)
+@@ -3461,9 +6814,11 @@ static void writeback_surfaces(void)
              ID3D11DeviceContext_End(s_ctx, (ID3D11Asynchronous *)s_wb_event);
              s_wb_event_pending = 1;
          }
@@ -21471,7 +21472,7 @@ index f4432e75..36aebc0c 100644
  }
  
  /* ----------------------------------------------------- visibility tests */
-@@ -3525,6 +6879,66 @@ uint32_t nv2a_d3d_zpass_read(void)
+@@ -3525,6 +6880,66 @@ uint32_t nv2a_d3d_zpass_read(void)
      return px > 4294967295.0 ? 0xFFFFFFFFu : (uint32_t)px;
  }
  
@@ -21538,7 +21539,7 @@ index f4432e75..36aebc0c 100644
  /* ---------------------------------------------------------------- present */
  
  static ID3D11Texture2D *s_ovl_tex;
-@@ -3532,10 +6946,43 @@ static ID3D11ShaderResourceView *s_ovl_srv;
+@@ -3532,10 +6947,43 @@ static ID3D11ShaderResourceView *s_ovl_srv;
  static UINT s_ovl_w, s_ovl_h;
  static uint32_t s_ovl_serial = 0xFFFFFFFFu;
  static DWORD s_last_present, s_last_flip;
@@ -21582,7 +21583,7 @@ index f4432e75..36aebc0c 100644
  static int ensure_swapchain(void)
  {
      HWND h = xbox_FramebufferWindowHandle();
-@@ -3547,6 +6994,8 @@ static int ensure_swapchain(void)
+@@ -3547,6 +6995,8 @@ static int ensure_swapchain(void)
      hh = (UINT)(rc.bottom - rc.top);
      if (!w || !hh) return 0;                    /* minimised */
      if (s_swap && s_swap_hwnd != h) {
@@ -21591,7 +21592,7 @@ index f4432e75..36aebc0c 100644
          IDXGISwapChain1_Release(s_swap);
          s_swap = NULL;
      }
-@@ -3564,8 +7013,31 @@ static int ensure_swapchain(void)
+@@ -3564,8 +7014,31 @@ static int ensure_swapchain(void)
          d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
          d.SampleDesc.Count = 1;
          d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
@@ -21624,7 +21625,7 @@ index f4432e75..36aebc0c 100644
          hr = fac ? IDXGIFactory2_CreateSwapChainForHwnd(fac, (IUnknown *)s_dev, h, &d,
                                                          NULL, NULL, &s_swap) : E_FAIL;
          if (fac) {
-@@ -3576,10 +7048,14 @@ static int ensure_swapchain(void)
+@@ -3576,10 +7049,14 @@ static int ensure_swapchain(void)
          if (dxdev) IDXGIDevice_Release(dxdev);
          if (FAILED(hr)) { fail("CreateSwapChainForHwnd", hr); return 0; }
          s_swap_hwnd = h; s_swap_w = w; s_swap_h = hh;
@@ -21641,7 +21642,7 @@ index f4432e75..36aebc0c 100644
              return 0;
          s_swap_w = w; s_swap_h = hh;
      }
-@@ -3642,6 +7118,7 @@ static void write_bmp(ID3D11Texture2D *bb, const char *path)
+@@ -3642,6 +7119,7 @@ static void write_bmp(ID3D11Texture2D *bb, const char *path)
   * seconds and 200 in a session; every spike is still logged. */
  static const char *s_spike_prefix = (const char *)-1;
  static double s_spike_ms = 50.0;
@@ -21649,7 +21650,7 @@ index f4432e75..36aebc0c 100644
  static unsigned s_spike_pending, s_spike_id, s_spike_shot;
  static int64_t s_spike_split[PROF_COUNT];
  static LONG s_spec_recent;
-@@ -3662,6 +7139,7 @@ static void spike_check(int64_t interval, int64_t pace)
+@@ -3662,6 +7140,7 @@ static void spike_check(int64_t interval, int64_t pace)
                  buf[c - buf] = 0;
              }
              s_spike_prefix = buf;
@@ -21657,7 +21658,7 @@ index f4432e75..36aebc0c 100644
              fprintf(stderr, "[SPIKE] capturing frames after flips over %.1f ms to %s-*\n",
                      s_spike_ms, s_spike_prefix);
          }
-@@ -3689,7 +7167,7 @@ static void spike_check(int64_t interval, int64_t pace)
+@@ -3689,7 +7168,7 @@ static void spike_check(int64_t interval, int64_t pace)
      s_spike_id++;
      fprintf(stderr, "[SPIKE] #%u frame %u: %.1f ms between flips (%.1f ms not pacing)%s\n",
              s_spike_id, s_frame, ms, work,
@@ -21666,7 +21667,7 @@ index f4432e75..36aebc0c 100644
      {
          int i;
          fprintf(stderr, "[SPIKE]   ms:");
-@@ -3698,7 +7176,7 @@ static void spike_check(int64_t interval, int64_t pace)
+@@ -3698,7 +7177,7 @@ static void spike_check(int64_t interval, int64_t pace)
          fprintf(stderr, " | %ld new shaders in 1 s\n", (long)s_spec_recent);
          recomp_sampler_report(ms);
      }
@@ -21675,7 +21676,7 @@ index f4432e75..36aebc0c 100644
          last_capture = GetTickCount();
          s_spike_pending = 2;
          s_spike_shot = 0;
-@@ -3720,19 +7198,99 @@ static void capture_backbuffer(ID3D11Texture2D *bb)
+@@ -3720,19 +7199,99 @@ static void capture_backbuffer(ID3D11Texture2D *bb)
      if (!prefix) return;
      if (!remaining) {
          int count = 0;
@@ -21778,7 +21779,7 @@ index f4432e75..36aebc0c 100644
  
  /* Draw surface `s` (with the overlay described in *pc) into a w x h target,
   * letterboxed to the display aspect when asked. */
-@@ -3767,10 +7325,18 @@ static void composite(ID3D11RenderTargetView *rtv, UINT w, UINT h, Surface *s,
+@@ -3767,10 +7326,18 @@ static void composite(ID3D11RenderTargetView *rtv, UINT w, UINT h, Surface *s,
      pc->src_size[0] = (float)s->w; pc->src_size[1] = (float)s->h;
      pc->src_size[2] = (float)s->iw; pc->src_size[3] = (float)s->ih;
      pc->force_alpha[0] = 1.0f;
@@ -21797,7 +21798,7 @@ index f4432e75..36aebc0c 100644
      upload_cb(s_cb_present, pc, sizeof *pc);
      unbind_textures();
      unbind_targets();
-@@ -3781,11 +7347,11 @@ static void composite(ID3D11RenderTargetView *rtv, UINT w, UINT h, Surface *s,
+@@ -3781,11 +7348,11 @@ static void composite(ID3D11RenderTargetView *rtv, UINT w, UINT h, Surface *s,
      vp.MinDepth = 0; vp.MaxDepth = 1;
      sc.left = 0; sc.top = 0; sc.right = (LONG)w; sc.bottom = (LONG)h;
      ID3D11DeviceContext_RSSetViewports(s_ctx, 1, &vp);
@@ -21814,7 +21815,7 @@ index f4432e75..36aebc0c 100644
      bind_vertex_shader(s_present_vs);
      bind_vertex_constants(s_cb_present);
      bind_pixel_shader(s_present_ps);
-@@ -3846,6 +7412,15 @@ static void prepare_overlay(PresentConsts *pc)
+@@ -3846,6 +7413,15 @@ static void prepare_overlay(PresentConsts *pc)
      pc->ovl_in[2] = 1.0f;
  }
  
@@ -21830,7 +21831,7 @@ index f4432e75..36aebc0c 100644
  /* RECOMP_CAPTURE_SURFACE: the composited guest image at internal resolution
   * (no window scaling or letterbox), for pixel comparisons. */
  static ID3D11Texture2D *s_cap_tex;
-@@ -3879,34 +7454,36 @@ static void keep_image(ID3D11Texture2D *bb)
+@@ -3879,34 +7455,36 @@ static void keep_image(ID3D11Texture2D *bb)
          ID3D11DeviceContext_CopyResource(s_ctx, (ID3D11Resource *)s_kept, (ID3D11Resource *)bb);
  }
  
@@ -21888,7 +21889,7 @@ index f4432e75..36aebc0c 100644
      s_last_present = GetTickCount();
      return 1;
  }
-@@ -3931,25 +7508,40 @@ static int pace_after_present(void)
+@@ -3931,25 +7509,40 @@ static int pace_after_present(void)
  
  static void pace_flip(FlipPacing *pacing)
  {
@@ -21930,7 +21931,7 @@ index f4432e75..36aebc0c 100644
          if (!s_cap_tex || s_cap_w != s->iw || s_cap_h != s->ih) {
              if (s_cap_rtv) ID3D11RenderTargetView_Release(s_cap_rtv);
              if (s_cap_tex) ID3D11Texture2D_Release(s_cap_tex);
-@@ -3965,45 +7557,111 @@ static void present_surface(Surface *s, FlipPacing *pacing)
+@@ -3965,45 +7558,111 @@ static void present_surface(Surface *s, FlipPacing *pacing)
              composite(s_cap_rtv, s->iw, s->ih, s, &pc, 0);
              capture_backbuffer(s_cap_tex);
          }
@@ -22064,7 +22065,7 @@ index f4432e75..36aebc0c 100644
  /* The flip completes at the display's next vertical blank, as it does on the
   * NV2A: FLIP_STALL holds the GPU until then, and the title, waiting on the
   * GPU, is paced by it. Completing it at once let menus run at hundreds of
-@@ -4015,23 +7673,42 @@ static void pace_vblank(void)
+@@ -4015,23 +7674,42 @@ static void pace_vblank(void)
      static LARGE_INTEGER freq;
      static int64_t next;
      static HANDLE timer;
@@ -22113,7 +22114,7 @@ index f4432e75..36aebc0c 100644
          return;
      {
          RECOMP_PROFILE_BEGIN("D3D11 pace");
-@@ -4046,30 +7723,46 @@ static void pace_vblank(void)
+@@ -4046,30 +7724,46 @@ static void pace_vblank(void)
   * the monitor's native resolution and shape). A resize applies once it has
   * settled for RESIZE_SETTLE_MS, by dropping every host surface; they are
   * rebuilt at the new size from guest memory, which the flip just updated.
@@ -22166,7 +22167,7 @@ index f4432e75..36aebc0c 100644
          scale = (float)atof(e);
      } else {
          /* RECOMP_SUPERSAMPLE=N (1..4) renders N x N host pixels per window
-@@ -4084,7 +7777,11 @@ static void display_config(int now)
+@@ -4084,7 +7778,11 @@ static void display_config(int now)
          if (scale < 1.0f) scale = 1.0f;
          if (scale > 8.0f) scale = 8.0f;
      }
@@ -22179,7 +22180,7 @@ index f4432e75..36aebc0c 100644
      if (!now && fabsf(scale - s_scale) < 1e-3f && fabsf(aspect - s_aspect) < 1e-4f)
          return;
      if (!now) {
-@@ -4098,6 +7795,11 @@ static void display_config(int now)
+@@ -4098,6 +7796,11 @@ static void display_config(int now)
      }
      s_scale = scale;
      s_aspect = aspect;
@@ -22191,7 +22192,7 @@ index f4432e75..36aebc0c 100644
      fprintf(stderr, "[D3D11] rendering %ux%u (window %ux%u, aspect %.3f)\n",
              (uint32_t)(GUEST_W * s_scale * widen() + 0.5f), (uint32_t)(GUEST_H * s_scale + 0.5f),
              w, h, aspect);
-@@ -4138,27 +7840,66 @@ static Surface *scan_surface(uint32_t va, uint32_t pitch)
+@@ -4138,27 +7841,66 @@ static Surface *scan_surface(uint32_t va, uint32_t pitch)
      return s;
  }
  
@@ -22260,7 +22261,7 @@ index f4432e75..36aebc0c 100644
          if (s_prof_on > 0) {
              s_prof[PROF_WRITEBACK] += t1 - t0;
              s_prof[PROF_PRESENT] += qpc() - t1 - pacing.ticks;
-@@ -4169,12 +7910,16 @@ void nv2a_d3d_flip_present(uint32_t surface_addr, uint32_t pitch, int show)
+@@ -4169,12 +7911,16 @@ void nv2a_d3d_flip_present(uint32_t surface_addr, uint32_t pitch, int show)
           * still completes exactly one paced guest flip. A failed Present has
           * already waited before the attempt and must not wait a second time. */
          pace_flip(&pacing);
@@ -22277,7 +22278,7 @@ index f4432e75..36aebc0c 100644
      s_frame++;
  }
  
-@@ -4195,6 +7940,17 @@ static volatile LONG s_repeat;
+@@ -4195,6 +7941,17 @@ static volatile LONG s_repeat;
   * by the title's thread before it raises its flag, so the presenter always finds it. */
  static HANDLE s_request_done;
  
@@ -22295,7 +22296,7 @@ index f4432e75..36aebc0c 100644
  static void request_raise(volatile LONG *flag)
  {
      if (!s_request_done)
-@@ -4202,6 +7958,7 @@ static void request_raise(volatile LONG *flag)
+@@ -4202,6 +7959,7 @@ static void request_raise(volatile LONG *flag)
      if (s_request_done)
          ResetEvent(s_request_done);
      InterlockedExchange(flag, 1);
@@ -22303,7 +22304,7 @@ index f4432e75..36aebc0c 100644
  }
  
  static void request_wait(volatile LONG *flag)
-@@ -4252,6 +8009,8 @@ void nv2a_d3d_tick(void)
+@@ -4252,6 +8010,8 @@ void nv2a_d3d_tick(void)
  {
      DWORD now;
      uint32_t va, pitch;
@@ -22312,7 +22313,7 @@ index f4432e75..36aebc0c 100644
      /* CPU scanout and PVIDEO can precede the first pushbuffer flip. */
      if (s_init_state <= 0 && !nv2a_d3d_init())
          return;
-@@ -4287,13 +8046,19 @@ void nv2a_d3d_tick(void)
+@@ -4287,13 +8047,19 @@ void nv2a_d3d_tick(void)
      now = GetTickCount();
      if (now - s_last_present < 16)
          return;
@@ -22335,7 +22336,7 @@ index f4432e75..36aebc0c 100644
          s_frame++;
          return;
      }
-@@ -4307,23 +8072,37 @@ void nv2a_d3d_tick(void)
+@@ -4307,23 +8073,37 @@ void nv2a_d3d_tick(void)
           * Force the check because the submission epoch stops with the flips. */
          if (!s_wb_pending)
              surface_sync(s_shown, 1);
@@ -22377,7 +22378,7 @@ index f4432e75..36aebc0c 100644
  int nv2a_d3d_prof_enabled(void) { return 0; }
  void nv2a_d3d_prof_add(int slot, int64_t ticks, uint32_t verts)
  { (void)slot; (void)ticks; (void)verts; }
-@@ -4349,4 +8128,42 @@ void nv2a_d3d_zpass_clear(void) {}
+@@ -4349,4 +8129,42 @@ void nv2a_d3d_zpass_clear(void) {}
  uint32_t nv2a_d3d_zpass_read(void) { return 0; }
  float nv2a_d3d_display_aspect(void) { return 4.0f / 3.0f; }
  int nv2a_d3d_host_draw(const NvD3DState *st, int (*draw)(const NvHostTarget *, void *), void *user) { (void)st; (void)draw; (void)user; return 0; }
@@ -22421,7 +22422,7 @@ index f4432e75..36aebc0c 100644
 +void nv2a_d3d_hold_frame(void) {}
  #endif
 diff --git a/src/video/nv2a_d3d11.h b/src/video/nv2a_d3d11.h
-index 6af965b5..6a340872 100644
+index 6af965b5..233d35f4 100644
 --- a/src/video/nv2a_d3d11.h
 +++ b/src/video/nv2a_d3d11.h
 @@ -16,13 +16,16 @@
@@ -22441,7 +22442,17 @@ index 6af965b5..6a340872 100644
      uint32_t pitch;         /* linear formats */
      uint32_t levels;
      uint32_t cube;
-@@ -97,13 +100,31 @@ void nv2a_d3d_get_present_rect(float present[4]);
+@@ -88,7 +91,8 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology,
+                       const NvD3DAttrib attr[16], const float def[16][4], int program,
+                       const uint32_t *idx, uint32_t ni, uint32_t lo, uint32_t hi,
+                       const float (*pos)[4]);
+-/* Whether display-sized surfaces are widened (pos is worth computing). */
++/* Whether pos is worth computing: display-sized surfaces are widened, or the
++ * HUD is hidden (photo mode finds its draws by screen position). */
+ int nv2a_d3d_widescreen(void);
+ /* Last presentation rectangle: x0, y0, width, height as client fractions. */
+ void nv2a_d3d_get_present_rect(float present[4]);
+@@ -97,13 +101,31 @@ void nv2a_d3d_get_present_rect(float present[4]);
  int  nv2a_d3d_init(void);
  int  nv2a_d3d_active(void);
  
@@ -22475,7 +22486,7 @@ index 6af965b5..6a340872 100644
  typedef struct {
      const float (*pos)[4];  /* screen position by vertex - lo */
      const uint32_t *idx;
-@@ -126,11 +147,8 @@ typedef struct {
+@@ -126,11 +148,8 @@ typedef struct {
       * target. Do not change guest RAM or write outside the copied attribute. */
      void (*sanitize_vertex_upload)(uint8_t *copy, const NvD3DAttrib *attrib,
                                     unsigned attribute, uint32_t lo, uint32_t count);
@@ -22489,7 +22500,7 @@ index 6af965b5..6a340872 100644
      int (*cubic_filter_0)(const NvD3DState *state, int source_is_target, uint32_t levels);
      /* Optional host-UI policy, on the executor thread: called at flips with
       * idle_ms=0 and during idle scanout with elapsed time since the last flip.
-@@ -160,6 +178,162 @@ typedef struct {
+@@ -160,6 +179,162 @@ typedef struct {
  } NvHostTarget;
  int nv2a_d3d_host_draw(const NvD3DState *state,
                       int (*draw)(const NvHostTarget *, void *), void *user);
@@ -22652,7 +22663,7 @@ index 6af965b5..6a340872 100644
  
  /* NV097_CLEAR_SURFACE: flags as the method's parameter, rect inclusive. */
  void nv2a_d3d_clear(const NvD3DState *st, uint32_t flags, uint32_t color,
-@@ -168,6 +342,9 @@ void nv2a_d3d_clear(const NvD3DState *st, uint32_t flags, uint32_t color,
+@@ -168,6 +343,9 @@ void nv2a_d3d_clear(const NvD3DState *st, uint32_t flags, uint32_t color,
  
  /* The title finished a frame in this surface: put it on screen. */
  void nv2a_d3d_flip(uint32_t surface_addr, uint32_t pitch);
@@ -22662,7 +22673,7 @@ index 6af965b5..6a340872 100644
  
  /* A new pushbuffer segment is about to execute. */
  void     nv2a_d3d_kick(void);
-@@ -176,6 +353,13 @@ void     nv2a_d3d_kick(void);
+@@ -176,6 +354,13 @@ void     nv2a_d3d_kick(void);
  void     nv2a_d3d_zpass_enable(int on);
  void     nv2a_d3d_zpass_clear(void);
  uint32_t nv2a_d3d_zpass_read(void);
@@ -22676,7 +22687,7 @@ index 6af965b5..6a340872 100644
  
  /* RECOMP_D3D_PROFILE stage accounting (slot 0 = vertex processing). */
  int  nv2a_d3d_prof_enabled(void);
-@@ -185,6 +369,21 @@ int  nv2a_d3d_writeback_busy(void);
+@@ -185,6 +370,21 @@ int  nv2a_d3d_writeback_busy(void);
  /* spike_sampler.c: the thread whose time a spike report breaks down. */
  void recomp_sampler_watch_current_thread(void);
  void recomp_sampler_report(double ms);
@@ -23827,7 +23838,7 @@ index e40d0bcf..b197e109 100644
  
  static uint32_t surface_color_bpp(uint32_t fmt)
 diff --git a/src/video/nv2a_sdlgpu.c b/src/video/nv2a_sdlgpu.c
-index fffccd5f..8ba54ed7 100644
+index fffccd5f..be6e4e19 100644
 --- a/src/video/nv2a_sdlgpu.c
 +++ b/src/video/nv2a_sdlgpu.c
 @@ -43,9 +43,12 @@
@@ -25696,7 +25707,17 @@ index fffccd5f..8ba54ed7 100644
      if ((st->blend_sfactor | st->blend_dfactor) & 0x8000) {
          float c[4];
          unpack4(st->blend_color, c);
-@@ -2362,6 +3614,74 @@ void nv2a_d3d_zpass_clear(void)
+@@ -2320,7 +3572,8 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
+ 
+ int nv2a_d3d_widescreen(void)
+ {
+-    return widen() > 1.001f;
++    /* A hidden HUD is found by its screen positions, at 4:3 too (issue #59). */
++    return widen() > 1.001f || InterlockedCompareExchange(&s_hud_hidden, 0, 0);
+ }
+ 
+ /* Last presentation rectangle, normalized to client coordinates. */
+@@ -2362,6 +3615,74 @@ void nv2a_d3d_zpass_clear(void)
      s_zpass = 0;
  }
  
@@ -25771,7 +25792,7 @@ index fffccd5f..8ba54ed7 100644
  uint32_t nv2a_d3d_zpass_read(void)
  {
      double px;
-@@ -2427,12 +3747,15 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
+@@ -2427,12 +3748,15 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
      /* Room for this draw's data in the current command buffer, or a new one. */
      if (need > VB_BYTES - s_vpos || ib_bytes > IB_BYTES - s_ipos)
          submit(NULL);
@@ -25788,7 +25809,7 @@ index fffccd5f..8ba54ed7 100644
          float xlo = 1e30f, xhi = -1e30f, ylo = 1e30f, yhi = -1e30f;
          uint32_t k;
          int flat = 1;
-@@ -2456,6 +3779,9 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
+@@ -2456,6 +3780,9 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
              d.x0 = xlo; d.y0 = ylo; d.x1 = xhi; d.y1 = yhi;
              d.tex = s_draw_tex_addr; d.textured = s_draw_textured; d.reads_wide = s_draw_reads_wide;
              use_dx = s_overlay.place(&d, count <= dx_cap ? dx : NULL, &squeeze, &shift);
@@ -25798,7 +25819,7 @@ index fffccd5f..8ba54ed7 100644
          }
      }
  
-@@ -2481,6 +3807,11 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
+@@ -2481,6 +3808,11 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
                      s_overlay.sanitize_vertex_upload(p + uc.at[i][0] - s_vpos, &attr[i], i, lo, count);
      }
      uc.info[2] = 0xFFFFFFFFu;
@@ -25810,7 +25831,7 @@ index fffccd5f..8ba54ed7 100644
      if (use_dx) {
          memcpy(p + at, dx, count * 4);
          uc.info[2] = s_vpos + at;
-@@ -2501,9 +3832,22 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
+@@ -2501,9 +3833,22 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
              uc.info[0] = start;
          }
          /* Every slot the vertex shader declares gets data at least once per
@@ -25836,7 +25857,7 @@ index fffccd5f..8ba54ed7 100644
          rec_uniform(0, 1, s_zero_block, sizeof s_zero_block);
      }
      uc.map[0] = 2.0f / (float)gw;
-@@ -2520,6 +3864,11 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
+@@ -2520,6 +3865,11 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
      rec_uniform(0, 0, &uc, sizeof uc);
      rec_uniform(1, 0, s_zero_block, sizeof s_zero_block);
      draw_op(OP_DRAWI, ni, first_index);
@@ -25848,7 +25869,7 @@ index fffccd5f..8ba54ed7 100644
      s_vpos += (at + 255) & ~255u;
      s_ipos += (ib_bytes + 255) & ~255u;
      s_b.v1 = s_vpos;
-@@ -2586,6 +3935,10 @@ void nv2a_sdlgpu_zcount(const NvD3DState *st, Surface *s, uint32_t first_index,
+@@ -2586,6 +3936,10 @@ void nv2a_sdlgpu_zcount(const NvD3DState *st, Surface *s, uint32_t first_index,
      target(s->tex, &s->clear, s_cur_ds ? s_cur_ds->tex : NULL, s_cur_ds ? &s_cur_ds->clear : NULL);
  }
  
@@ -25859,7 +25880,7 @@ index fffccd5f..8ba54ed7 100644
  static void zpass_collect(void)
  {
      SDL_GPUTransferBuffer *tb;
-@@ -2594,23 +3947,33 @@ static void zpass_collect(void)
+@@ -2594,23 +3948,33 @@ static void zpass_collect(void)
      SDL_GPUTextureTransferInfo info;
      uint32_t levels = 1, m, lw, lh;
      SDL_GPUTexture *sum;
@@ -25900,7 +25921,7 @@ index fffccd5f..8ba54ed7 100644
      memset(&r, 0, sizeof r);
      memset(&info, 0, sizeof info);
      r.texture = sum; r.mip_level = levels - 1; r.w = r.h = r.d = 1;
-@@ -2621,16 +3984,16 @@ static void zpass_collect(void)
+@@ -2621,16 +3985,16 @@ static void zpass_collect(void)
      if (fence) {
          float avg = 0;
          const float *v;
@@ -25920,7 +25941,7 @@ index fffccd5f..8ba54ed7 100644
  }
  
  /* ------------------------------------------------------------------ clear */
-@@ -2677,7 +4040,6 @@ void nv2a_d3d_clear(const NvD3DState *st, uint32_t flags, uint32_t color,
+@@ -2677,7 +4041,6 @@ void nv2a_d3d_clear(const NvD3DState *st, uint32_t flags, uint32_t color,
      if (y1 >= gh) y1 = gh - 1;
      if (x0 > x1 || y0 > y1)
          return;
@@ -25928,7 +25949,7 @@ index fffccd5f..8ba54ed7 100644
      pipe_key_plain(&k, SH_CLEAR_VS, SH_CLEAR_PS, s ? FMT_BGRA8 : FMT_NONE,
                     SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP);
      k.write_mask = (uint8_t)mask;
-@@ -2742,6 +4104,177 @@ static int s_wb_pending;
+@@ -2742,6 +4105,177 @@ static int s_wb_pending;
  static uint32_t s_wb_mask;
  static SDL_GPUFence *s_wb_fence;
  
@@ -26106,7 +26127,7 @@ index fffccd5f..8ba54ed7 100644
  static void writeback_drop_surface(Surface *s)
  {
      unsigned slot = (unsigned)(s - s_surf);
-@@ -2780,7 +4313,7 @@ static int wb_surface_ok(const Surface *s)
+@@ -2780,7 +4314,7 @@ static int wb_surface_ok(const Surface *s)
  static int writeback_finish(int wait)
  {
      int i;
@@ -26115,7 +26136,7 @@ index fffccd5f..8ba54ed7 100644
          /* Every copy was dropped while its fence was pending: release it. */
          if (s_wb_fence) {
              SDL_ReleaseGPUFence(s_dev, s_wb_fence);
-@@ -2791,7 +4324,7 @@ static int writeback_finish(int wait)
+@@ -2791,7 +4325,7 @@ static int writeback_finish(int wait)
      if (s_wb_fence) {
          if (!wait && !SDL_QueryGPUFence(s_dev, s_wb_fence))
              return 0;
@@ -26124,7 +26145,7 @@ index fffccd5f..8ba54ed7 100644
          SDL_ReleaseGPUFence(s_dev, s_wb_fence);
          s_wb_fence = NULL;
      }
-@@ -2801,7 +4334,7 @@ static int writeback_finish(int wait)
+@@ -2801,7 +4335,7 @@ static int writeback_finish(int wait)
          const uint8_t *m;
          uint8_t *dst;
          uint32_t x, y, rowb;
@@ -26133,7 +26154,7 @@ index fffccd5f..8ba54ed7 100644
          if (!(s_wb_mask & (1u << i)))
              continue;
          if (!wb_surface_ok(s) || k->w != s->w || k->h != s->h) {
-@@ -2814,16 +4347,19 @@ static int writeback_finish(int wait)
+@@ -2814,16 +4348,19 @@ static int writeback_finish(int wait)
              continue;
          k->pending = 0;
          s_wb_mask &= ~(1u << i);
@@ -26155,7 +26176,7 @@ index fffccd5f..8ba54ed7 100644
              if (s->bpp == 4) {
                  if (amode < 0) {
                      memcpy(row, src, rowb);
-@@ -2843,15 +4379,39 @@ static int writeback_finish(int wait)
+@@ -2843,15 +4380,39 @@ static int writeback_finish(int wait)
              memcpy(s->shadow + (size_t)y * rowb, row, rowb);
          }
          SDL_UnmapGPUTransferBuffer(s_dev, k->tb);
@@ -26196,7 +26217,7 @@ index fffccd5f..8ba54ed7 100644
      return 1;
  }
  
-@@ -2863,7 +4423,18 @@ static void writeback_surfaces(void)
+@@ -2863,7 +4424,18 @@ static void writeback_surfaces(void)
          enabled = !getenv("RECOMP_D3D_NO_WRITEBACK");
      if (!enabled)
          return;
@@ -26216,7 +26237,7 @@ index fffccd5f..8ba54ed7 100644
      for (i = 0; i < MAX_SURFACES; i++) {
          Surface *s = &s_surf[i];
          WbSlot *k = &s_wb[i];
-@@ -2889,14 +4460,33 @@ static void writeback_surfaces(void)
+@@ -2889,14 +4461,33 @@ static void writeback_surfaces(void)
          r.w = s->w; r.h = s->h; r.d = 1;
          info.transfer_buffer = k->tb;
          SDL_DownloadFromGPUTexture(s_copy, &r, &info);
@@ -26252,7 +26273,7 @@ index fffccd5f..8ba54ed7 100644
  }
  
  /* ---------------------------------------------------------------- present */
-@@ -2908,6 +4498,48 @@ static uint64_t s_last_present, s_last_flip;
+@@ -2908,6 +4499,48 @@ static uint64_t s_last_present, s_last_flip;
  static Surface *s_shown;
  
  /* Read a texture back and write it as a 24-bit BMP. */
@@ -26301,7 +26322,7 @@ index fffccd5f..8ba54ed7 100644
  static void write_bmp(SDL_GPUTexture *tex, uint32_t w, uint32_t h, const char *path)
  {
      SDL_GPUTransferBufferCreateInfo ci = { SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, w * h * 4, 0 };
-@@ -2926,7 +4558,7 @@ static void write_bmp(SDL_GPUTexture *tex, uint32_t w, uint32_t h, const char *p
+@@ -2926,7 +4559,7 @@ static void write_bmp(SDL_GPUTexture *tex, uint32_t w, uint32_t h, const char *p
      copy_end();
      submit(&fence);
      if (fence) {
@@ -26310,7 +26331,7 @@ index fffccd5f..8ba54ed7 100644
          SDL_ReleaseGPUFence(s_dev, fence);
      }
      if ((m = (const uint8_t *)SDL_MapGPUTransferBuffer(s_dev, tb, false)) != NULL) {
-@@ -2986,6 +4618,85 @@ static void capture_image(SDL_GPUTexture *tex, uint32_t w, uint32_t h)
+@@ -2986,6 +4619,85 @@ static void capture_image(SDL_GPUTexture *tex, uint32_t w, uint32_t h)
      remaining--;
  }
  
@@ -26396,7 +26417,7 @@ index fffccd5f..8ba54ed7 100644
  /* Draw surface s (with the overlay in *pc) into a w x h target, letterboxed
   * to the display aspect when asked. */
  static void composite(SDL_GPUTexture *dst, uint32_t w, uint32_t h, Surface *s,
-@@ -3125,10 +4836,15 @@ static int present_kept_image(FlipPacing *pacing)
+@@ -3125,10 +4837,15 @@ static int present_kept_image(FlipPacing *pacing)
      if (!s_window || !s_kept) return 0;
      copy_end();
      flush_batch();
@@ -26414,7 +26435,7 @@ index fffccd5f..8ba54ed7 100644
      RECOMP_PROFILE_END();
      if (sc) {
          SDL_GPUBlitInfo bi;
-@@ -3185,6 +4901,9 @@ static void present_surface(Surface *s, FlipPacing *pacing)
+@@ -3185,6 +4902,9 @@ static void present_surface(Surface *s, FlipPacing *pacing)
      composite(s_kept, w, h, s, &pc, 1);
      if (!getenv("RECOMP_CAPTURE_SURFACE"))
          capture_image(s_kept, w, h);
@@ -26424,7 +26445,7 @@ index fffccd5f..8ba54ed7 100644
      if (present_kept_image(pacing))
          s->cpu_present_pending = 0;
  }
-@@ -3192,9 +4911,37 @@ static void present_surface(Surface *s, FlipPacing *pacing)
+@@ -3192,9 +4912,37 @@ static void present_surface(Surface *s, FlipPacing *pacing)
  /* The flip completes at the display's next vertical blank (see pace_vblank
   * in nv2a_d3d11.c): RECOMP_FPS_LIMIT=N sets the rate (default 60, 0 =
   * unpaced). The wait is SDL_DelayPrecise, then a short spin. */
@@ -26463,7 +26484,7 @@ index fffccd5f..8ba54ed7 100644
      static int64_t next;
      int64_t now, freq = qpf();
      extern int xbox_FramebufferPaused(void);
-@@ -3203,16 +4950,18 @@ static void pace_vblank(void)
+@@ -3203,16 +4951,18 @@ static void pace_vblank(void)
          fbw_sdl_pump();
          next = 0;
      }
@@ -26486,7 +26507,7 @@ index fffccd5f..8ba54ed7 100644
          if (remain > spin)
              SDL_DelayPrecise((Uint64)((double)(remain - spin) * 1e9 / (double)freq));
          while (qpc() < next) SDL_CPUPauseInstruction();
-@@ -3226,23 +4975,30 @@ static void display_config(int now)
+@@ -3226,23 +4976,30 @@ static void display_config(int now)
  {
      static uint32_t seen_w, seen_h, done_w, done_h;
      static uint64_t seen_at;
@@ -26520,7 +26541,7 @@ index fffccd5f..8ba54ed7 100644
          scale = (float)atof(e);
      } else {
          const char *ss = getenv("RECOMP_SUPERSAMPLE");
-@@ -3267,6 +5023,11 @@ static void display_config(int now)
+@@ -3267,6 +5024,11 @@ static void display_config(int now)
      }
      s_scale = scale;
      s_aspect = aspect;
@@ -26532,7 +26553,7 @@ index fffccd5f..8ba54ed7 100644
      fprintf(stderr, "[SDLGPU] rendering %ux%u (window %ux%u, aspect %.3f)\n",
              (uint32_t)(GUEST_W * s_scale * widen() + 0.5f), (uint32_t)(GUEST_H * s_scale + 0.5f),
              w, h, aspect);
-@@ -3303,12 +5064,25 @@ static Surface *scan_surface(uint32_t va, uint32_t pitch)
+@@ -3303,12 +5065,25 @@ static Surface *scan_surface(uint32_t va, uint32_t pitch)
      return s;
  }
  
@@ -26558,7 +26579,7 @@ index fffccd5f..8ba54ed7 100644
      fbw_sdl_pump();
      if (s_overlay.frame) s_overlay.frame();
      s = surface_find(phys(surface_addr));
-@@ -3316,12 +5090,16 @@ void nv2a_d3d_flip_present(uint32_t surface_addr, uint32_t pitch, int show)
+@@ -3316,12 +5091,16 @@ void nv2a_d3d_flip_present(uint32_t surface_addr, uint32_t pitch, int show)
          s = scan_surface(surface_addr, pitch);
      s_shown = s;
      s_last_flip = SDL_GetTicks();
@@ -26576,7 +26597,7 @@ index fffccd5f..8ba54ed7 100644
          if (s_prof_on > 0) {
              s_prof[PROF_WRITEBACK] += t1 - t0;
              s_prof[PROF_PRESENT] += qpc() - t1 - pacing.ticks;
-@@ -3348,11 +5126,23 @@ void nv2a_d3d_flip(uint32_t surface_addr, uint32_t pitch)
+@@ -3348,11 +5127,23 @@ void nv2a_d3d_flip(uint32_t surface_addr, uint32_t pitch)
   * timeout is a safety net. The semaphore is made by the title's thread before it raises its flag. */
  static SDL_Semaphore *s_request_done;
  
@@ -26600,7 +26621,7 @@ index fffccd5f..8ba54ed7 100644
  }
  
  static void request_wait(SDL_AtomicInt *flag)
-@@ -3403,6 +5193,9 @@ void nv2a_d3d_tick(void)
+@@ -3403,6 +5194,9 @@ void nv2a_d3d_tick(void)
      if (s_init_state <= 0 && !nv2a_d3d_init())
          return;
      fbw_sdl_pump();
