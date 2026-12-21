@@ -81,6 +81,7 @@ void sub_002203E5_original(void)
 }
 void mm3_mods_player_update(void) { ++feature_ticks; }
 /* The taps and live-tuning calls teleport.c makes into src/mm3_*.c. */
+void mm3_ai_freeze_player(uint32_t player, int after) { (void)player; (void)after; }
 void mm3_vehicle_dynamics_player(uint32_t who) { assert(who == g_ecx); ++dynamics_taps; }
 void mm3_police_log_tick(uint32_t rigid_body) { assert(rigid_body == body); ++police_ticks; }
 void mm3_stress_tick(uint32_t who, uint32_t rigid_body) { assert(who == player && rigid_body == body); ++stress_ticks; }
@@ -220,6 +221,11 @@ int main(int argc, char **argv) {
     fclose(constants);
 #endif
     MEM32(0x3C5CDC) = 0x160000; MEM32(0x160054) = 0x170000; MEM32(0x1700D8) = player;
+    assert(mm3_is_primary_player(player));
+    assert(!mm3_is_primary_player(0) && !mm3_is_primary_player(player + 0x1000));
+    MEM32(0x1700D8) = 0;
+    assert(!mm3_is_primary_player(player));
+    MEM32(0x1700D8) = player;
     MEM32(player + 0x19C) = vehicle; MEM32(vehicle) = 0x383768; MEM32(vehicle + 8) = car;
     MEM32(car + 0x3C) = 0x140000; MEM32(0x140004) = body;
     MEM32(0x140000) = 0x180000;

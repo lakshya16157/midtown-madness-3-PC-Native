@@ -112,6 +112,13 @@ static uint32_t primary_player(void)
     return MEM32(race + 0xD8);
 }
 
+/* Player 1 owns the host wheel. The native player update also runs for AI
+ * and the second local player, so the steering seam checks this identity. */
+int mm3_is_primary_player(uint32_t player)
+{
+    return player != 0 && primary_player() == player;
+}
+
 static uint32_t body_for(uint32_t player, uint32_t *car_out, uint32_t *vehicle_out)
 {
     uint32_t vehicle, car, simulation, body;

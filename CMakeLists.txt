@@ -99,9 +99,9 @@ if(NOT WIN32)
     include_directories(BEFORE ${CMAKE_CURRENT_SOURCE_DIR}/src/compat/posix)
 endif()
 add_subdirectory(${XBOXRECOMP_DIR} ${CMAKE_BINARY_DIR}/xboxrecomp)
-# MM3 VP-only playback was measured about 10 dB above GP output (-10.7 vs
-# -20.7 dBFS in a race). Keep its existing calibration outside the runtime.
-target_compile_definitions(xbox_apu PRIVATE XBOXRECOMP_APU_VP_MONITOR_GAIN=0.316f)
+# The fast monitor now uses the title's speaker gains and headroom directly.
+# Preserve extra headroom in MM3's fixed-point DSP mix when voices overload it.
+target_compile_definitions(xbox_apu PRIVATE XBOXRECOMP_APU_MIX_HEADROOM=1)
 if(MSVC AND MM3_DSP_AUTO_INLINE)
     # RelWithDebInfo defaults to /Ob1, which leaves small non-inline interpreter
     # helpers as calls. Override only this measured hot source, retaining its
@@ -585,6 +585,9 @@ foreach(distance_input IN LISTS distance_owners)
     if(owner_sub_001F47E4 STREQUAL distance_input)
         mm3_apply_wheel_layout(distance_content)
     endif()
+    if(owner_sub_002203E5 STREQUAL distance_input)
+        mm3_apply_wheel_steering(distance_content)
+    endif()
     # sub_00116535 first: it declares the carry its tail-called halves read.
     foreach(map_owner sub_0011CA25 sub_0011D1E8 sub_0011D808 sub_0011CAE8 sub_0011DCBF sub_00116535)
         if(owner_${map_owner} STREQUAL distance_input)
@@ -744,6 +747,7 @@ add_executable(${PROJECT_NAME}
     "${MM3_MENU_HEADER}"
     "${MM3_LOGO_HEADER}"
     src/mm3_asset_cache.c
+    src/mm3_seville_shadow.c
        src/mm3_host_video.c
     src/mm3_launcher.cpp
     src/ui/rmlui_host.cpp
@@ -900,7 +904,7 @@ set_property(SOURCE src/mm3_launcher.c APPEND PROPERTY COMPILE_DEFINITIONS MM3_L
 set_property(SOURCE src/mm3_launcher.c APPEND PROPERTY COMPILE_DEFINITIONS MM3_LAUNCHER_NETWORK=1)
 # The release this build belongs to: the launcher's title and the first log
 # line show it, so a report says which version it came from.
-set(MM3_VERSION "2.8.9")
+set(MM3_VERSION "2.8.10")
 set_property(SOURCE src/mm3_launcher.c src/main.c APPEND PROPERTY COMPILE_DEFINITIONS
     "MM3_VERSION=\"${MM3_VERSION}\"")
 if(WIN32)

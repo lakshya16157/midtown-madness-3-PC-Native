@@ -12,6 +12,7 @@
 #include "crash_report.h"
 #include "mods/teleport.h"
 #include "mm3_asset_cache.h"
+#include "mm3_seville_shadow.h"
 #include "nv2a_pb_recovery.h"
 #include "mm3_performance_profile.h"
 #include "mm3_display_settings.h"
@@ -837,6 +838,7 @@ int main(int argc, char **argv)
     xbox_kernel_init();
     xbox_path_init(MM3_GAME_DIR, getenv("MM3_SAVE_DIR"));
     mm3_asset_cache_refresh();
+    mm3_seville_shadow_init();
     mm3_finished_thread_object=0;
     if (xbox_kernel_set_bridge_override(246,mm3_reference_object_bridge)!=0) {
         fprintf(stderr,"cannot register MM3 object-reference bridge\n");
