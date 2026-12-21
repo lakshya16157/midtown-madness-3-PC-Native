@@ -1520,7 +1520,7 @@ index 2ebbf059..00ddee03 100644
      }
  }
 diff --git a/src/apu/apu_dsp.c b/src/apu/apu_dsp.c
-index 9957305c..8851756b 100644
+index 9957305c..0b7a2c63 100644
 --- a/src/apu/apu_dsp.c
 +++ b/src/apu/apu_dsp.c
 @@ -245,7 +245,7 @@ uint64_t mcpx_apu_dsp_read(MCPXAPUState *d, bool gp, uint32_t addr, unsigned siz
@@ -1615,17 +1615,41 @@ index 9957305c..8851756b 100644
          uint32_t reset = dsp->is_gp ? d->gp.regs[NV_PAPU_GPRST] : d->ep.regs[NV_PAPU_EPRST];
          uint32_t enabled = NV_PAPU_GPRST_GPRST | NV_PAPU_GPRST_GPDSPRST;
          if ((reset & enabled) != enabled) break;
-@@ -401,19 +412,26 @@ static void run_dsp_frame(MCPXAPUState *d, DSPState *dsp)
+@@ -401,19 +412,49 @@ static void run_dsp_frame(MCPXAPUState *d, DSPState *dsp)
                      1000000.0*ticks[index]/frequency.QuadPart/frames[index],
                      1000000.0*peak[index]/frequency.QuadPart);
      }
 +    return generation == d->dsp_generation && !qatomic_read(&d->exiting);
- }
- 
++}
++
 +/* The VP's mix bins fill the GP mix buffer exactly (compile-time check). */
 +typedef char mixbins_fill_gp_mixbuffer[(GP_DSP_MIXBUF_BASE == DSP_MIXBUFFER_BASE &&
 +    NUM_MIXBINS * NUM_SAMPLES_PER_FRAME == DSP_MIXBUFFER_SIZE) ? 1 : -1];
 +
++/* The GP conversion runs 1.5 million times per second. SSE2 can use the
++ * same exact binary power-of-two scaling and rounding mode as lrint for
++ * four samples at once. Keep the scalar conversion for a NaN and a tail. */
++static void convert_mixbin(uint32_t *output, const float *input, unsigned count)
++{
++    const __m128d scale = _mm_set1_pd(8388608.0);
++    const __m128d maximum = _mm_set1_pd(8388607.0);
++    const __m128d minimum = _mm_set1_pd(-8388608.0);
++    const __m128i mask = _mm_set1_epi32(0xffffff);
++    for (; count >= 4; count -= 4, input += 4, output += 4) {
++        __m128 values = _mm_loadu_ps(input);
++        if (_mm_movemask_ps(_mm_cmpunord_ps(values, values))) {
++            for (unsigned i = 0; i < 4; i++) output[i] = float_to_24b(input[i]);
++            continue;
++        }
++        __m128d low = _mm_mul_pd(_mm_cvtps_pd(values), scale);
++        __m128d high = _mm_mul_pd(_mm_cvtps_pd(_mm_movehl_ps(values, values)), scale);
++        __m128i a = _mm_cvtpd_epi32(_mm_max_pd(_mm_min_pd(low, maximum), minimum));
++        __m128i b = _mm_cvtpd_epi32(_mm_max_pd(_mm_min_pd(high, maximum), minimum));
++        _mm_storeu_si128((__m128i *)output, _mm_and_si128(_mm_unpacklo_epi64(a, b), mask));
++    }
++    for (unsigned i = 0; i < count; i++) output[i] = float_to_24b(input[i]);
+ }
+ 
  void mcpx_apu_dsp_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME], int div)
  {
 +    /* GP X:$1400-$17FF is the mix buffer: the case of dsp56k_write_memory
@@ -1633,10 +1657,10 @@ index 9957305c..8851756b 100644
 +     * in and 64 out per frame). Store and load it directly. */
 +    uint32_t *mixbuffer = d->gp.dsp->core.mixbuffer;
      for (int bin = 0; bin < NUM_MIXBINS; bin++)
-         for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
+-        for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
 -            dsp_write_memory(d->gp.dsp, 'X', GP_DSP_MIXBUF_BASE + bin * NUM_SAMPLES_PER_FRAME + i,
 -                             float_to_24b(mixbins[bin][i]));
-+            mixbuffer[bin * NUM_SAMPLES_PER_FRAME + i] = float_to_24b(mixbins[bin][i]);
++        convert_mixbin(mixbuffer + bin * NUM_SAMPLES_PER_FRAME, mixbins[bin], NUM_SAMPLES_PER_FRAME);
      const uint32_t enabled = NV_PAPU_GPRST_GPRST | NV_PAPU_GPRST_GPDSPRST;
      bool ep_enabled = (d->ep.regs[NV_PAPU_EPRST] & enabled) == enabled;
      if ((d->gp.regs[NV_PAPU_GPRST] & enabled) == enabled) {
@@ -1646,7 +1670,7 @@ index 9957305c..8851756b 100644
          ep_enabled = (d->ep.regs[NV_PAPU_EPRST] & enabled) == enabled;
          g_dbg.gp.cycles = d->gp.dsp->core.cycle_count;
          static unsigned gp_trace_frames;
-@@ -425,14 +443,14 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_
+@@ -425,14 +466,14 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_
              (d->monitor.point == MCPX_APU_DEBUG_MON_GP_OR_EP && !ep_enabled)) {
              int off = (div % 8) * NUM_SAMPLES_PER_FRAME;
              for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
@@ -2454,7 +2478,7 @@ index 8c7198a4..fe1143ce 100644
  #endif
  
 diff --git a/src/apu/apu_state.h b/src/apu/apu_state.h
-index 884cb7c3..e476568a 100644
+index 884cb7c3..56453c5f 100644
 --- a/src/apu/apu_state.h
 +++ b/src/apu/apu_state.h
 @@ -26,6 +26,11 @@
@@ -2514,7 +2538,7 @@ index 884cb7c3..e476568a 100644
      for (int n = 0; n < HRTF_SAMPLES_PER_FRAME; n++) {
          hrtf_filter_step_parameters(f);
          for (int ch = 0; ch < 2; ch++) {
-@@ -181,10 +191,238 @@ static inline void hrtf_filter_process(HrtfFilter *f,
+@@ -181,6 +191,223 @@ static inline void hrtf_filter_process(HrtfFilter *f,
      }
  }
  
@@ -2536,7 +2560,10 @@ index 884cb7c3..e476568a 100644
 +    return bits;
 +}
 +
-+static inline void hrtf_filter_process(HrtfFilter *f, float in[][2], float out[][2])
++/* Always advance both delay lines and coefficient sets. A mono hardware
++ * route consumes only channel zero and can skip the second convolution. */
++static inline void hrtf_filter_process(HrtfFilter *f, float in[][2], float out[][2],
++                                       int output_channels)
 +{
 +    /* Rows and targets carry a 32nd, zero coefficient so they load in fours;
 +     * it steps 0 -> 0 and no tap reads it. */
@@ -2605,7 +2632,7 @@ index 884cb7c3..e476568a 100644
 +        const float *src[2];
 +        int delay[2];
 +        __m128 shared[2][P];
-+        for (int ch = 0; ch < 2; ch++) {
++        for (int ch = 0; ch < output_channels; ch++) {
 +            float d = itd[1] * (ch == 0 ? +1.0f : -1.0f);
 +            if (d < 0.0f) d = 0.0f;
 +            delay[ch] = (int)d;
@@ -2619,7 +2646,7 @@ index 884cb7c3..e476568a 100644
 +            }
 +            for (int k = 0; k < T; k++) shared[ch][k] = _mm_set1_ps(rows[last][ch][k]);
 +        }
-+        for (int ch = 0; ch < 2; ch++)
++        for (int ch = 0; ch < output_channels; ch++)
 +            for (int g = 0; g < N; g += 16) {
 +                __m128 own[4][P];
 +                const __m128 *cv[4];
@@ -2656,7 +2683,7 @@ index 884cb7c3..e476568a 100644
 +                _mm_storeu_ps(lanes + 8, a2); _mm_storeu_ps(lanes + 12, a3);
 +                for (int j = 0; j < 16; j++) out[g + j][ch] = lanes[j];
 +            }
-+    } else for (int ch = 0; ch < 2; ch++) {
++    } else for (int ch = 0; ch < output_channels; ch++) {
 +        const float sign = ch == 0 ? +1.0f : -1.0f;
 +        for (int n = 0; n < N; n += 4) {
 +            int di[4], interp[4];
@@ -2735,25 +2762,53 @@ index 884cb7c3..e476568a 100644
  /* ============================================================
   * ADPCM Decoder - from vp/adpcm.h
   * ============================================================ */
+@@ -191,25 +418,51 @@ static inline int adpcm_decode_block(int16_t *outbuf, const uint8_t *inbuf,
+         if ((data) > (mx)) data = mx; \
+         else if ((data) < (mn)) data = mn;
  
-+/* One IMA nibble's step: step/8, plus step/4, step/2 and step for its three
-+ * low bits, negated by the fourth. The bits of compressed audio are close to
-+ * random, so testing each with a branch mispredicted about half the time:
-+ * the same sum, from masks instead of branches. */
-+static inline int adpcm_nibble_delta(int step, unsigned nibble)
-+{
-+    int delta = step >> 3;
-+    delta += (step >> 2) & -(int)(nibble & 1);
-+    delta += (step >> 1) & -(int)((nibble >> 1) & 1);
-+    delta += step & -(int)((nibble >> 2) & 1);
-+    int negate = -(int)((nibble >> 3) & 1);
-+    return (delta ^ negate) - negate;
-+}
-+
- static inline int adpcm_decode_block(int16_t *outbuf, const uint8_t *inbuf,
-                                       size_t inbufsize, int channels) {
-     #define ADPCM_CLIP(data, mn, mx) \
-@@ -209,7 +447,13 @@ static inline int adpcm_decode_block(int16_t *outbuf, const uint8_t *inbuf,
+-    static const uint16_t step_table[89] = {
+-        7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,
+-        34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,
+-        157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,
+-        724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,
+-        3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,
+-        15289,16818,18500,20350,22385,24623,27086,29794,32767
++    /* Fold each IMA step's signed deltas at compile time. The shifts
++     * truncate separately, so multiplying by (2*n + 1) / 8 changes PCM. */
++    #define IMA_DELTA(s,n) (((s) >> 3) + (((n) & 1) ? (s) >> 2 : 0) + \
++                            (((n) & 2) ? (s) >> 1 : 0) + (((n) & 4) ? (s) : 0))
++    #define IMA_ROW(s) { \
++        IMA_DELTA(s,0),  IMA_DELTA(s,1),  IMA_DELTA(s,2),  IMA_DELTA(s,3), \
++        IMA_DELTA(s,4),  IMA_DELTA(s,5),  IMA_DELTA(s,6),  IMA_DELTA(s,7), \
++       -IMA_DELTA(s,0), -IMA_DELTA(s,1), -IMA_DELTA(s,2), -IMA_DELTA(s,3), \
++       -IMA_DELTA(s,4), -IMA_DELTA(s,5), -IMA_DELTA(s,6), -IMA_DELTA(s,7) }
++    static const int32_t delta[89][16] = {
++        IMA_ROW(7), IMA_ROW(8), IMA_ROW(9), IMA_ROW(10), IMA_ROW(11), IMA_ROW(12),
++        IMA_ROW(13), IMA_ROW(14), IMA_ROW(16), IMA_ROW(17), IMA_ROW(19), IMA_ROW(21),
++        IMA_ROW(23), IMA_ROW(25), IMA_ROW(28), IMA_ROW(31), IMA_ROW(34), IMA_ROW(37),
++        IMA_ROW(41), IMA_ROW(45), IMA_ROW(50), IMA_ROW(55), IMA_ROW(60), IMA_ROW(66),
++        IMA_ROW(73), IMA_ROW(80), IMA_ROW(88), IMA_ROW(97), IMA_ROW(107), IMA_ROW(118),
++        IMA_ROW(130), IMA_ROW(143), IMA_ROW(157), IMA_ROW(173), IMA_ROW(190), IMA_ROW(209),
++        IMA_ROW(230), IMA_ROW(253), IMA_ROW(279), IMA_ROW(307), IMA_ROW(337), IMA_ROW(371),
++        IMA_ROW(408), IMA_ROW(449), IMA_ROW(494), IMA_ROW(544), IMA_ROW(598), IMA_ROW(658),
++        IMA_ROW(724), IMA_ROW(796), IMA_ROW(876), IMA_ROW(963), IMA_ROW(1060), IMA_ROW(1166),
++        IMA_ROW(1282), IMA_ROW(1411), IMA_ROW(1552), IMA_ROW(1707), IMA_ROW(1878), IMA_ROW(2066),
++        IMA_ROW(2272), IMA_ROW(2499), IMA_ROW(2749), IMA_ROW(3024), IMA_ROW(3327), IMA_ROW(3660),
++        IMA_ROW(4026), IMA_ROW(4428), IMA_ROW(4871), IMA_ROW(5358), IMA_ROW(5894), IMA_ROW(6484),
++        IMA_ROW(7132), IMA_ROW(7845), IMA_ROW(8630), IMA_ROW(9493), IMA_ROW(10442), IMA_ROW(11487),
++        IMA_ROW(12635), IMA_ROW(13899), IMA_ROW(15289), IMA_ROW(16818), IMA_ROW(18500), IMA_ROW(20350),
++        IMA_ROW(22385), IMA_ROW(24623), IMA_ROW(27086), IMA_ROW(29794), IMA_ROW(32767),
+     };
++    #undef IMA_ROW
++    #undef IMA_DELTA
+     static const int index_table[] = { -1, -1, -1, -1, 2, 4, 6, 8 };
+ 
+     int samples = 1, chunks;
+     int32_t pcmdata[2];
+-    int8_t index[2];
++    int index[2];
+ 
+     if (inbufsize < (uint32_t)channels * 4) return 0;
  
      for (int ch = 0; ch < channels; ch++) {
          *outbuf++ = pcmdata[ch] = (int16_t)(inbuf[0] | (inbuf[1] << 8));
@@ -2763,12 +2818,12 @@ index 884cb7c3..e476568a 100644
 +         * (Jet Set Radio Future ends every ADPCM buffer in a 0x08 pad, and
 +         * 3.5-4.4% of its blocks were silenced by this test). The step index
 +         * is clamped for the same reason -- and it must be clamped, not
-+         * trusted, because step_table has 89 entries. Refusing either returned
++         * trusted, because the delta table has 89 entries. Refusing either returned
 +         * 0 AFTER the first sample of each channel had been written. */
          index[ch] = (int8_t)inbuf[2];
          ADPCM_CLIP(index[ch], 0, 88);
          inbufsize -= 4;
-@@ -222,23 +466,13 @@ static inline int adpcm_decode_block(int16_t *outbuf, const uint8_t *inbuf,
+@@ -222,23 +475,13 @@ static inline int adpcm_decode_block(int16_t *outbuf, const uint8_t *inbuf,
      while (chunks--) {
          for (int ch = 0; ch < channels; ++ch) {
              for (int i = 0; i < 4; ++i) {
@@ -2778,7 +2833,7 @@ index 884cb7c3..e476568a 100644
 -                if (*inbuf & 4) delta += step;
 -                if (*inbuf & 8) delta = -delta;
 -                pcmdata[ch] += delta;
-+                pcmdata[ch] += adpcm_nibble_delta(step_table[index[ch]], *inbuf & 0x0F);
++                pcmdata[ch] += delta[index[ch]][*inbuf & 0x0F];
                  index[ch] += index_table[*inbuf & 0x7];
                  ADPCM_CLIP(index[ch], 0, 88);
                  ADPCM_CLIP(pcmdata[ch], -32768, 32767);
@@ -2790,11 +2845,11 @@ index 884cb7c3..e476568a 100644
 -                if (*inbuf & 0x40) delta += step;
 -                if (*inbuf & 0x80) delta = -delta;
 -                pcmdata[ch] += delta;
-+                pcmdata[ch] += adpcm_nibble_delta(step_table[index[ch]], *inbuf >> 4);
++                pcmdata[ch] += delta[index[ch]][*inbuf >> 4];
                  index[ch] += index_table[(*inbuf >> 4) & 0x7];
                  ADPCM_CLIP(index[ch], 0, 88);
                  ADPCM_CLIP(pcmdata[ch], -32768, 32767);
-@@ -268,17 +502,25 @@ typedef struct MCPXAPUVPSSLData {
+@@ -268,17 +511,25 @@ typedef struct MCPXAPUVPSSLData {
  
  typedef struct MCPXAPUVoiceFilter {
      uint16_t voice;
@@ -2825,7 +2880,7 @@ index 884cb7c3..e476568a 100644
  } MCPXAPUVoiceFilter;
  
  typedef struct VoiceWorkItem {
-@@ -383,16 +625,27 @@ struct MCPXAPUState {
+@@ -383,16 +634,27 @@ struct MCPXAPUState {
  
      uint32_t regs[0x20000];
  
@@ -2859,7 +2914,7 @@ index 884cb7c3..e476568a 100644
      int dsp_job_div[8];
      float dsp_job_mixbins[8][NUM_MIXBINS][NUM_SAMPLES_PER_FRAME];
  
-@@ -405,6 +658,13 @@ struct MCPXAPUState {
+@@ -405,6 +667,13 @@ struct MCPXAPUState {
      int64_t pace_drain_us;      /* when that queue last fell or sat below high */
      bool pace_stalled;          /* device stopped consuming: host-clock pacing,
                                   * periods dropped (mcpx_apu_pace_step) */
@@ -2873,11 +2928,18 @@ index 884cb7c3..e476568a 100644
  
      struct {
          struct {
-@@ -432,9 +692,12 @@ struct MCPXAPUState {
+@@ -432,9 +701,19 @@ struct MCPXAPUState {
          uint64_t ep_pcm_dropped_frames;
          void *stream; /* SDL_AudioStream* - stubbed */
          int queued_bytes_low, queued_bytes_high;
 +        int queued_target;      /* samples the steady clock steers the queue to; 0: none */
++        /* GP crosstalk cancellation for the fast monitor. Two cascaded
++         * delayed low-pass stages, for each stereo channel. */
++        struct {
++            float delay[2][2][11];
++            float lowpass[2][2];
++            unsigned pos;
++        } crosstalk;
      } monitor;
  };
  
@@ -2886,7 +2948,7 @@ index 884cb7c3..e476568a 100644
  /* ============================================================
   * Forward declarations for APU sub-module functions
   * ============================================================ */
-@@ -443,8 +706,36 @@ struct MCPXAPUState {
+@@ -443,8 +722,36 @@ struct MCPXAPUState {
  void mcpx_apu_vp_init(MCPXAPUState *d);
  void mcpx_apu_vp_finalize(MCPXAPUState *d);
  void mcpx_apu_vp_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME]);
@@ -2923,7 +2985,7 @@ index 884cb7c3..e476568a 100644
  
  /* DSP functions */
  void mcpx_apu_dsp_init(MCPXAPUState *d);
-@@ -452,6 +743,12 @@ void mcpx_apu_dsp_finalize(MCPXAPUState *d);
+@@ -452,6 +759,12 @@ void mcpx_apu_dsp_finalize(MCPXAPUState *d);
  void mcpx_apu_update_dsp_preference(MCPXAPUState *d);
  void mcpx_apu_dsp_pcm_consumed(MCPXAPUState *d);
  void mcpx_apu_dsp_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME], int div);
@@ -2936,7 +2998,7 @@ index 884cb7c3..e476568a 100644
  uint64_t mcpx_apu_dsp_read(MCPXAPUState *d, bool gp, uint32_t addr, unsigned size);
  void mcpx_apu_dsp_write(MCPXAPUState *d, bool gp, uint32_t addr, uint64_t value, unsigned size);
  
-@@ -463,6 +760,9 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d);
+@@ -463,6 +776,9 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d);
  /* Frame-thread pacing at an EP-period boundary: 0 = render the next period
   * now, else microseconds to wait before asking again. See apu_core.c. */
  int64_t mcpx_apu_pace_step(MCPXAPUState *d, int64_t now_us);
@@ -2947,7 +3009,7 @@ index 884cb7c3..e476568a 100644
   * renders nothing (front end trapped) spends none. */
  void mcpx_apu_pace_rendered(MCPXAPUState *d);
 diff --git a/src/apu/apu_vp.c b/src/apu/apu_vp.c
-index 3888697d..17125e43 100644
+index 3888697d..0f033393 100644
 --- a/src/apu/apu_vp.c
 +++ b/src/apu/apu_vp.c
 @@ -95,7 +95,7 @@ static QemuMutex *fe_lock(void)
@@ -2959,10 +3021,11 @@ index 3888697d..17125e43 100644
  
  static bool fe_running(MCPXAPUState *d)
  {
-@@ -150,17 +150,73 @@ static void set_notify_status(MCPXAPUState *d, uint32_t v, int notifier,
+@@ -150,17 +150,78 @@ static void set_notify_status(MCPXAPUState *d, uint32_t v, int notifier,
   * Filter helpers
   * ============================================================ */
  
+-static void voice_reset_filters(MCPXAPUState *d, uint16_t v)
 +/* powf and sqrt results each voice last needed, keyed by everything they
 + * are computed from (register fields, envelope level, rounding mode): a
 + * voice's pitch and filter usually stay put for many frames. */
@@ -3014,9 +3077,12 @@ index 3888697d..17125e43 100644
 +/* Voices seen by the last frame, for the load line in apu_core.c. */
 +volatile int g_apu_vp_active_voices, g_apu_vp_idle_voices;
 +
- static void voice_reset_filters(MCPXAPUState *d, uint16_t v)
++static void voice_reset_source(MCPXAPUState *d, uint16_t v)
  {
      assert(v < MCPX_HW_MAX_VOICES);
+-    memset(&d->vp.filters[v].svf, 0, sizeof(d->vp.filters[v].svf));
+-    d->vp.filters[v].gain_valid = false;     /* a new voice starts at its level */
+-    hrtf_filter_clear_history(&d->vp.filters[v].hrtf);
 +    d->vp.filters[v].adpcm_cached_bytes = 0;
 +    d->vp.filters[v].resample_phase = 0.0;
 +    d->vp.filters[v].resample_valid = 0;
@@ -3024,18 +3090,23 @@ index 3888697d..17125e43 100644
 +    d->vp.filters[v].resample_count = 0;
 +    d->vp.filters[v].resample_source_ended = false;
 +    d->vp.filters[v].resample_tail = false;
-     memset(&d->vp.filters[v].svf, 0, sizeof(d->vp.filters[v].svf));
-     d->vp.filters[v].gain_valid = false;     /* a new voice starts at its level */
-     hrtf_filter_clear_history(&d->vp.filters[v].hrtf);
      if (d->vp.filters[v].resampler) {
          src_reset(d->vp.filters[v].resampler);
      }
 -    d->vp.filters[v].rs_have = 0;
 -    d->vp.filters[v].rs_pos = 0.0f;
++}
++
++static void voice_reset_filters(MCPXAPUState *d, uint16_t v)
++{
++    voice_reset_source(d, v);
++    memset(&d->vp.filters[v].svf, 0, sizeof(d->vp.filters[v].svf));
++    d->vp.filters[v].gain_valid = false;     /* a new voice starts at its level */
++    hrtf_filter_clear_history(&d->vp.filters[v].hrtf);
  }
  
  static bool voice_should_mute(uint16_t v)
-@@ -200,21 +256,47 @@ static void prepare_attenuation(MCPXAPUState *d)
+@@ -200,21 +261,47 @@ static void prepare_attenuation(MCPXAPUState *d)
   * Voice register accessors (read/write voice struct in RAM)
   * ============================================================ */
  
@@ -3092,7 +3163,7 @@ index 3888697d..17125e43 100644
  }
  
  /* ============================================================
-@@ -258,7 +340,7 @@ static void voice_lock(MCPXAPUState *d, uint16_t v, bool lock)
+@@ -258,7 +345,7 @@ static void voice_lock(MCPXAPUState *d, uint16_t v, bool lock)
      voice_spin_lock(d, v);
      d->vp.voice_locked[v] = lock;
      voice_spin_unlock(d, v);
@@ -3101,7 +3172,7 @@ index 3888697d..17125e43 100644
  }
  
  static bool is_voice_locked(MCPXAPUState *d, uint16_t v)
-@@ -267,6 +349,48 @@ static bool is_voice_locked(MCPXAPUState *d, uint16_t v)
+@@ -267,6 +354,49 @@ static bool is_voice_locked(MCPXAPUState *d, uint16_t v)
      return d->vp.voice_locked[v] != 0;
  }
  
@@ -3112,17 +3183,23 @@ index 3888697d..17125e43 100644
 + * Mixing one half rewritten (the new volume at the old position, a start
 + * without its pause) was heard as clicks and blips. Called with the voice's
 + * spin lock held, which the title needs for its own unlock: wait for that
-+ * with the spin released, but never long, because the title's writes are
-+ * trapped MMIO and it may hold the lock across a slow stretch. Afterwards
-+ * the voice is processed as before. */
++ * with the spin released. The frame shares one wait budget, rather than
++ * spending most of its duration waiting on each of several locked voices.
++ * A transaction still in progress at the deadline is left alone. */
 +#define VP_LOCK_WAIT_US 500
 +static volatile LONG s_lock_waits, s_lock_timeouts;
 +
-+static void voice_wait_unlocked(MCPXAPUState *d, uint16_t v)
++static bool voice_wait_unlocked(MCPXAPUState *d, uint16_t v, int64_t *deadline)
 +{
-+    int64_t start = qemu_clock_get_us(QEMU_CLOCK_REALTIME);
++    if (!*deadline)
++        *deadline = qemu_clock_get_us(QEMU_CLOCK_REALTIME) + VP_LOCK_WAIT_US;
 +    InterlockedIncrement(&s_lock_waits);
 +    for (;;) {
++        if (!is_voice_locked(d, v)) return true;
++        if (qemu_clock_get_us(QEMU_CLOCK_REALTIME) >= *deadline) {
++            InterlockedIncrement(&s_lock_timeouts);
++            return false;
++        }
 +        voice_spin_unlock(d, v);
 +        for (int i = 0; i < 32; i++) {
 +#ifdef _MSC_VER
@@ -3132,11 +3209,6 @@ index 3888697d..17125e43 100644
 +#endif
 +        }
 +        voice_spin_lock(d, v);
-+        if (!is_voice_locked(d, v)) return;
-+        if (qemu_clock_get_us(QEMU_CLOCK_REALTIME) - start >= VP_LOCK_WAIT_US) {
-+            InterlockedIncrement(&s_lock_timeouts);
-+            return;
-+        }
 +    }
 +}
 +
@@ -3150,7 +3222,7 @@ index 3888697d..17125e43 100644
  /* ============================================================
   * HRIR coefficient setter
   * ============================================================ */
-@@ -282,12 +406,42 @@ static void set_hrir_coeff_tar(MCPXAPUState *d, int channel, int coeff_idx,
+@@ -282,12 +412,42 @@ static void set_hrir_coeff_tar(MCPXAPUState *d, int channel, int coeff_idx,
   * Front-End method dispatch
   * ============================================================ */
  
@@ -3196,7 +3268,7 @@ index 3888697d..17125e43 100644
      unsigned int selected_handle, list;
  
      switch (method) {
-@@ -335,6 +489,10 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
+@@ -335,6 +495,10 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
                         NV_PAVS_VOICE_PAR_OFFSET_CBO, 0);
          d->vp.ssl[selected_handle].ssl_seg = 0;
          d->vp.ssl[selected_handle].ssl_index = 0;
@@ -3207,7 +3279,95 @@ index 3888697d..17125e43 100644
  
          unsigned int ea_start = GET_MASK(argument, NV1BA0_PIO_VOICE_ON_ENVA);
          voice_set_mask(d, (uint16_t)selected_handle, NV_PAVS_VOICE_PAR_STATE,
-@@ -591,17 +749,7 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
+@@ -411,15 +575,25 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
+         break;
+     }
+ 
+-    case NV1BA0_PIO_VOICE_OFF:
+-        voice_off(d, (uint16_t)(argument & NV1BA0_PIO_VOICE_OFF_HANDLE));
++    case NV1BA0_PIO_VOICE_OFF: {
++        uint16_t v = (uint16_t)(argument & NV1BA0_PIO_VOICE_OFF_HANDLE);
++        voice_spin_lock(d, v);
++        voice_off(d, v);
++        voice_spin_unlock(d, v);
+         break;
++    }
+ 
+-    case NV1BA0_PIO_VOICE_PAUSE:
+-        voice_set_mask(d, (uint16_t)(argument & NV1BA0_PIO_VOICE_PAUSE_HANDLE),
++    case NV1BA0_PIO_VOICE_PAUSE: {
++        uint16_t v = (uint16_t)(argument & NV1BA0_PIO_VOICE_PAUSE_HANDLE);
++        /* The frame's envelope and active-voice updates also modify this
++         * state word. Serialize its read-modify-write with those updates. */
++        voice_spin_lock(d, v);
++        voice_set_mask(d, v,
+                        NV_PAVS_VOICE_PAR_STATE, NV_PAVS_VOICE_PAR_STATE_PAUSED,
+                        (argument & NV1BA0_PIO_VOICE_PAUSE_ACTION) != 0);
++        voice_spin_unlock(d, v);
+         break;
++    }
+ 
+     case NV1BA0_PIO_SET_CURRENT_HRTF_ENTRY:
+         d->vp.hrtf.current_entry =
+@@ -515,11 +689,20 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
+                        NV_PAVS_VOICE_CUR_PSH_SAMPLE,
+                        NV_PAVS_VOICE_CUR_PSH_SAMPLE_LBO, argument);
+         break;
+-    case NV1BA0_PIO_SET_VOICE_BUF_CBO:
+-        voice_set_mask(d, (uint16_t)d->regs[NV_PAPU_FECV],
++    case NV1BA0_PIO_SET_VOICE_BUF_CBO: {
++        uint16_t v = (uint16_t)d->regs[NV_PAPU_FECV];
++        /* DirectSound can replace a playing buffer's base/loop/end and
++         * explicitly seek it without VOICE_ON (MM3 0027E850). Flush source
++         * lookahead and the old end-of-source flag along with the cursor.
++         * Leave the gain ramp and effect histories intact on this seek. */
++        voice_spin_lock(d, v);
++        voice_set_mask(d, v,
+                        NV_PAVS_VOICE_PAR_OFFSET,
+                        NV_PAVS_VOICE_PAR_OFFSET_CBO, argument);
++        voice_reset_source(d, v);
++        voice_spin_unlock(d, v);
+         break;
++    }
+     case NV1BA0_PIO_SET_VOICE_CFG_BUF_EBO:
+         voice_set_mask(d, (uint16_t)d->regs[NV_PAPU_FECV],
+                        NV_PAVS_VOICE_PAR_NEXT,
+@@ -551,24 +734,19 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
+         break;
+     }
+ 
+-    case NV1BA0_PIO_SET_VOICE_SSL_A: {
+-        int ssl = 0;
+-        int current_voice = d->regs[NV_PAPU_FECV];
+-        assert(current_voice < MCPX_HW_MAX_VOICES);
+-        d->vp.ssl[current_voice].base[ssl] =
+-            GET_MASK(argument, NV1BA0_PIO_SET_VOICE_SSL_A_BASE);
+-        d->vp.ssl[current_voice].count[ssl] =
+-            (uint8_t)GET_MASK(argument, NV1BA0_PIO_SET_VOICE_SSL_A_COUNT);
+-        break;
+-    }
++    case NV1BA0_PIO_SET_VOICE_SSL_A:
+     case NV1BA0_PIO_SET_VOICE_SSL_B: {
+-        int ssl = 1;
+-        int current_voice = d->regs[NV_PAPU_FECV];
+-        assert(current_voice < MCPX_HW_MAX_VOICES);
+-        d->vp.ssl[current_voice].base[ssl] =
++        int ssl = method == NV1BA0_PIO_SET_VOICE_SSL_B;
++        uint16_t v = (uint16_t)d->regs[NV_PAPU_FECV];
++        assert(v < MCPX_HW_MAX_VOICES);
++        /* Publishing the base and count is a single list update. A stream
++         * crossing its packet boundary must see a consistent pair. */
++        voice_spin_lock(d, v);
++        d->vp.ssl[v].base[ssl] =
+             GET_MASK(argument, NV1BA0_PIO_SET_VOICE_SSL_A_BASE);
+-        d->vp.ssl[current_voice].count[ssl] =
++        d->vp.ssl[v].count[ssl] =
+             (uint8_t)GET_MASK(argument, NV1BA0_PIO_SET_VOICE_SSL_A_COUNT);
++        voice_spin_unlock(d, v);
+         break;
+     }
+ 
+@@ -591,17 +769,7 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
          break;
  
      case SE2FE_IDLE_VOICE:
@@ -3226,7 +3386,7 @@ index 3888697d..17125e43 100644
          break;
  
      default:
-@@ -650,6 +798,7 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
+@@ -650,6 +818,7 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
          }
          break;
      }
@@ -3234,7 +3394,7 @@ index 3888697d..17125e43 100644
  }
  
  /* ============================================================
-@@ -750,6 +899,52 @@ static bool get_data_ptr(hwaddr sge_base, unsigned int max_sge, uint32_t addr,
+@@ -750,6 +919,52 @@ static bool get_data_ptr(hwaddr sge_base, unsigned int max_sge, uint32_t addr,
      return true;
  }
  
@@ -3287,7 +3447,7 @@ index 3888697d..17125e43 100644
  /* ============================================================
   * Envelope processing
   * ============================================================ */
-@@ -1228,6 +1423,37 @@ static void vp_ring_report(unsigned secs)
+@@ -1228,6 +1443,89 @@ static void vp_ring_report(unsigned secs)
   * Sample fetching from voice buffers
   * ============================================================ */
  
@@ -3322,13 +3482,66 @@ index 3888697d..17125e43 100644
 +    return filter->adpcm_decoded;
 +}
 +
++/* A block can straddle non-contiguous SGE pages. Resolve each page once,
++ * including when the split falls in the middle of a compressed word. */
++static void voice_read_sge(VoiceSourceCache *source, hwaddr sge_base,
++                             uint32_t linear, uint8_t *dst, size_t bytes)
++{
++    while (bytes) {
++        hwaddr addr;
++        size_t count = TARGET_PAGE_SIZE - linear % TARGET_PAGE_SIZE;
++        if (count > bytes) count = bytes;
++        if (voice_source_sge(source, sge_base, linear, &addr)) {
++            size_t available = TARGET_PAGE_SIZE - addr % TARGET_PAGE_SIZE;
++            if (count > available) count = available;
++            memcpy(dst, voice_source_host(source, addr), count);
++        } else {
++            memset(dst, 0, count);
++        }
++        dst += count;
++        linear += (uint32_t)count;
++        bytes -= count;
++    }
++}
++
++/* Expand complete runs of mono or stereo 16-bit samples. Putting each
++ * sample in the high half of a signed 32-bit lane and scaling by 2^-31
++ * is exact, including the most negative sample. */
++static void voice_expand_s16(float out[][2], const int16_t *in, unsigned frames,
++                             unsigned channels)
++{
++    const __m128 scale = _mm_set1_ps(1.0f / 2147483648.0f);
++    const __m128i zero = _mm_setzero_si128();
++    while (frames >= 4) {
++        __m128i pcm;
++        if (channels == 1) {
++            pcm = _mm_loadl_epi64((const __m128i *)in);
++            pcm = _mm_unpacklo_epi16(pcm, pcm);
++        } else {
++            pcm = _mm_loadu_si128((const __m128i *)in);
++        }
++        __m128 lo = _mm_cvtepi32_ps(_mm_unpacklo_epi16(zero, pcm));
++        __m128 hi = _mm_cvtepi32_ps(_mm_unpackhi_epi16(zero, pcm));
++        _mm_storeu_ps(out[0], _mm_mul_ps(lo, scale));
++        _mm_storeu_ps(out[2], _mm_mul_ps(hi, scale));
++        frames -= 4;
++        in += 4 * channels;
++        out += 4;
++    }
++    for (unsigned i = 0; i < frames; i++) {
++        out[i][0] = int16_to_float(in[i * channels]);
++        out[i][1] = int16_to_float(in[i * channels + channels - 1]);
++    }
++}
++
  static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                         int num_samples_requested)
  {
-@@ -1268,9 +1494,12 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1267,10 +1565,12 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+     uint32_t segment_length = 0;
      size_t block_size;
  
-     int adpcm_block_index = -1;
+-    int adpcm_block_index = -1;
 +    VoiceSourceCache source;
 +    voice_source_cache_init(&source);
      /* Room for the largest block the MCPX accepts (see the check below). */
@@ -3338,7 +3551,7 @@ index 3888697d..17125e43 100644
  
      voice_set_mask(d, (uint16_t)v, NV_PAVS_VOICE_PAR_STATE,
                     NV_PAVS_VOICE_PAR_STATE_NEW_VOICE, 0);
-@@ -1299,7 +1528,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1299,7 +1599,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
              d->vp.ssl[v].ssl_seg = 0;
              if (!persist) {
                  d->vp.ssl[v].ssl_index = 0;
@@ -3347,48 +3560,76 @@ index 3888697d..17125e43 100644
              } else {
                  set_notify_status(d, v, MCPX_HW_NOTIFIER_SSLA_DONE +
                                    d->vp.ssl[v].ssl_index,
-@@ -1375,32 +1604,32 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
-                 uint32_t linear_addr = block_index * (uint32_t)block_size;
-                 if (stream) {
-                     hwaddr addr = segment_offset + linear_addr;
+@@ -1357,8 +1657,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+ 
+     int sample_count = 0;
+     hwaddr stat_addr = 0;
+-    for (; (sample_count < num_samples_requested) && (cbo <= ebo);
+-         sample_count++, cbo++) {
++    while (sample_count < num_samples_requested && cbo <= ebo) {
+         if (sample_count == 0 && s_vstat_on != 0) {
+             uint32_t lin = adpcm ? (cbo / ADPCM_SAMPLES_PER_BLOCK) * (uint32_t)block_size
+                                  : cbo * (uint32_t)block_size;
+@@ -1368,40 +1667,26 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+                 get_data_ptr(d->regs[NV_PAPU_VPSGEADDR], 0xFFFFFFFF, ba + lin,
+                              &stat_addr);
+         }
++        unsigned run = (unsigned)(num_samples_requested - sample_count);
++        if (run > ebo - cbo + 1) run = ebo - cbo + 1;
+         if (adpcm) {
+-            unsigned int block_index = cbo / ADPCM_SAMPLES_PER_BLOCK;
+-            unsigned int block_position = cbo % ADPCM_SAMPLES_PER_BLOCK;
+-            if (adpcm_block_index != (int)block_index) {
+-                uint32_t linear_addr = block_index * (uint32_t)block_size;
+-                if (stream) {
+-                    hwaddr addr = segment_offset + linear_addr;
 -                    memcpy(adpcm_block, mcpx_apu_phys(addr),
-+                    memcpy(adpcm_block, voice_source_host(&source, addr),
-                            block_size);
-                 } else {
-                     linear_addr += ba;
-                     for (unsigned int word_index = 0;
-                          word_index < (9 * samples_per_block); word_index++) {
-                         hwaddr addr;
+-                           block_size);
+-                } else {
+-                    linear_addr += ba;
+-                    for (unsigned int word_index = 0;
+-                         word_index < (9 * samples_per_block); word_index++) {
+-                        hwaddr addr;
 -                        if (get_data_ptr(d->regs[NV_PAPU_VPSGEADDR],
 -                                         VP_SGE_MAX_ENTRY, linear_addr, &addr))
-+                        if (voice_source_sge(&source, d->regs[NV_PAPU_VPSGEADDR],
-+                                             linear_addr, &addr))
-                             adpcm_block[word_index] =
+-                            adpcm_block[word_index] =
 -                                ldl_le_phys(address_space_memory, addr);
-+                                *(uint32_t *)voice_source_host(&source, addr);
-                         else
-                             adpcm_block[word_index] = 0;
-                         linear_addr += 4;
-                     }
-                 }
+-                        else
+-                            adpcm_block[word_index] = 0;
+-                        linear_addr += 4;
+-                    }
+-                }
 -                adpcm_decode_block(adpcm_decoded, (uint8_t *)adpcm_block,
 -                                   block_size, channels);
-+                decoded = voice_decode_adpcm_block(d, (uint16_t)v, adpcm_decoded,
-+                    (const uint8_t *)adpcm_block, block_size, channels);
-                 adpcm_block_index = block_index;
-             }
- 
-             samples[sample_count][0] =
+-                adpcm_block_index = block_index;
+-            }
+-
+-            samples[sample_count][0] =
 -                int16_to_float(adpcm_decoded[block_position * channels]);
-+                int16_to_float(decoded[block_position * channels]);
-             if (stereo) {
-                 samples[sample_count][1] = int16_to_float(
+-            if (stereo) {
+-                samples[sample_count][1] = int16_to_float(
 -                    adpcm_decoded[block_position * channels + 1]);
-+                    decoded[block_position * channels + 1]);
++            unsigned block_index = cbo / ADPCM_SAMPLES_PER_BLOCK;
++            unsigned block_position = cbo % ADPCM_SAMPLES_PER_BLOCK;
++            if (run > ADPCM_SAMPLES_PER_BLOCK - block_position)
++                run = ADPCM_SAMPLES_PER_BLOCK - block_position;
++            uint32_t linear_addr = block_index * (uint32_t)block_size;
++            if (stream) {
++                hwaddr addr = segment_offset + linear_addr;
++                memcpy(adpcm_block, voice_source_host(&source, addr),
++                       block_size);
++            } else {
++                voice_read_sge(&source, d->regs[NV_PAPU_VPSGEADDR],
++                               ba + linear_addr, (uint8_t *)adpcm_block, block_size);
              }
++            decoded = voice_decode_adpcm_block(d, (uint16_t)v, adpcm_decoded,
++                (const uint8_t *)adpcm_block, block_size, channels);
++            voice_expand_s16(samples + sample_count, decoded + block_position * channels,
++                             run, channels);
          } else {
              hwaddr addr = 0;
-@@ -1409,8 +1638,8 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+             bool addr_ok = true;
+@@ -1409,10 +1694,39 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                  addr = segment_offset + cbo * block_size;
              } else {
                  uint32_t linear_addr = ba + cbo * (uint32_t)block_size;
@@ -3398,8 +3639,39 @@ index 3888697d..17125e43 100644
 +                                           linear_addr, &addr);
              }
  
++            if (addr_ok && sample_size == NV_PAVS_VOICE_CFG_FMT_SAMPLE_SIZE_S16 &&
++                container_size == 2 && samples_per_block == channels && !(addr & 1)) {
++                size_t bytes = TARGET_PAGE_SIZE - addr % TARGET_PAGE_SIZE;
++                if (!stream) {
++                    size_t linear_bytes = TARGET_PAGE_SIZE -
++                        (ba + cbo * (uint32_t)block_size) % TARGET_PAGE_SIZE;
++                    if (bytes > linear_bytes) bytes = linear_bytes;
++                }
++                if (run > bytes / block_size) run = (unsigned)(bytes / block_size);
++                if (!run && !stream) {
++                    /* A stereo frame can have its two samples on unrelated
++                     * SGE pages, even when both samples are aligned. */
++                    int16_t pair[2];
++                    voice_read_sge(&source, d->regs[NV_PAPU_VPSGEADDR],
++                                   ba + cbo * (uint32_t)block_size, (uint8_t *)pair, block_size);
++                    voice_expand_s16(samples + sample_count, pair, 1, channels);
++                    ++sample_count;
++                    ++cbo;
++                    continue;
++                }
++                if (run) {
++                    voice_expand_s16(samples + sample_count,
++                        (const int16_t *)voice_source_host(&source, addr), run, channels);
++                    sample_count += run;
++                    cbo += run;
++                    continue;
++                }
++            }
++            run = 1;
              for (unsigned int channel = 0; channel < channels; channel++) {
-@@ -1423,19 +1652,19 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+                 uint32_t ival;
+                 float fval;
+@@ -1423,19 +1737,19 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                  }
                  switch (sample_size) {
                  case NV_PAVS_VOICE_CFG_FMT_SAMPLE_SIZE_U8:
@@ -3423,7 +3695,22 @@ index 3888697d..17125e43 100644
                      fval = int32_to_float(ival);
                      break;
                  default:
-@@ -1459,7 +1688,9 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1445,11 +1759,10 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+                 samples[sample_count][channel] = fval;
+                 addr += container_size;
+             }
++            if (!stereo) samples[sample_count][1] = samples[sample_count][0];
+         }
+-
+-        if (!stereo) {
+-            samples[sample_count][1] = samples[sample_count][0];
+-        }
++        sample_count += run;
++        cbo += run;
+     }
+ 
+     vp_stat_samples(v, samples, sample_count, stat_addr,
+@@ -1459,7 +1772,9 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
          vp_ring_check(d, v, ba, ebo, (uint32_t)block_size,
                        cbo - (uint32_t)sample_count, samples, sample_count);
  
@@ -3434,7 +3721,7 @@ index 3888697d..17125e43 100644
          if (stream) {
              d->vp.ssl[v].ssl_seg += 1;
              cbo = 0;
-@@ -1476,8 +1707,9 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1476,8 +1791,9 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
              if (loop) {
                  cbo = lbo;
              } else {
@@ -3446,10 +3733,12 @@ index 3888697d..17125e43 100644
              }
          }
      }
-@@ -1495,87 +1727,113 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1495,97 +1811,150 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
   * the last frame across calls in the voice's filter state.
   * ============================================================ */
  
+-static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
+-                          int requested_num, float rate)
 +/* The resampler's state, in locals while it runs. voice_get_samples (the
 + * refill) and voice_off read and write none of it except the source-ended
 + * flag, which stays in the filter; everything else is written back before
@@ -3462,45 +3751,6 @@ index 3888697d..17125e43 100644
 +} VoiceResampleState;
 +
 +static inline void voice_resample_load(const MCPXAPUVoiceFilter *filter, VoiceResampleState *s)
-+{
-+    s->phase = filter->resample_phase;
-+    memcpy(s->pair, filter->resample_pair, sizeof(s->pair));
-+    s->valid = filter->resample_valid;
-+    s->read = filter->resample_read;
-+    s->count = filter->resample_count;
-+    s->tail = filter->resample_tail;
-+}
-+
-+static inline void voice_resample_store(MCPXAPUVoiceFilter *filter, const VoiceResampleState *s)
-+{
-+    filter->resample_phase = s->phase;
-+    memcpy(filter->resample_pair, s->pair, sizeof(s->pair));
-+    filter->resample_valid = s->valid;
-+    filter->resample_read = s->read;
-+    filter->resample_count = s->count;
-+    filter->resample_tail = s->tail;
-+}
-+
-+static inline int voice_resample_pull(MCPXAPUState *d, uint16_t v, VoiceResampleState *s,
-+                                      float sample[2])
-+{
-+    MCPXAPUVoiceFilter *filter = &d->vp.filters[v];
-+    if (s->read == s->count) {
-+        if (filter->resample_source_ended) return 0;
-+        int count = voice_get_samples(d, v, (float (*)[2])filter->resample_buf,
-+                                      NUM_SAMPLES_PER_FRAME);
-+        if (count <= 0) return 0;
-+        s->read = 0;
-+        s->count = (unsigned int)count;
-+    }
-+    sample[0] = filter->resample_buf[s->read * 2];
-+    sample[1] = filter->resample_buf[s->read * 2 + 1];
-+    s->read++;
-+    return 1;
-+}
-+
- static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
-                           int requested_num, float rate)
  {
 -    /* Linear interpolation in place of libsamplerate. `rate` is the output
 -     * to source ratio the VP's pitch encodes (libsamplerate's src_ratio):
@@ -3554,10 +3804,44 @@ index 3888697d..17125e43 100644
 -    }
 -    if (need > max_src) need = max_src;
 -    if (need < 0) need = 0;
--
++    s->phase = filter->resample_phase;
++    memcpy(s->pair, filter->resample_pair, sizeof(s->pair));
++    s->valid = filter->resample_valid;
++    s->read = filter->resample_read;
++    s->count = filter->resample_count;
++    s->tail = filter->resample_tail;
++}
+ 
 -    got = need > 0 ? voice_get_samples(d, v, src, need) : 0;
 -    if (got < 0) got = 0;
--
++static inline void voice_resample_store(MCPXAPUVoiceFilter *filter, const VoiceResampleState *s)
++{
++    filter->resample_phase = s->phase;
++    memcpy(filter->resample_pair, s->pair, sizeof(s->pair));
++    filter->resample_valid = s->valid;
++    filter->resample_read = s->read;
++    filter->resample_count = s->count;
++    filter->resample_tail = s->tail;
++}
++
++static inline int voice_resample_pull(MCPXAPUState *d, uint16_t v, VoiceResampleState *s,
++                                      float sample[2])
++{
++    MCPXAPUVoiceFilter *filter = &d->vp.filters[v];
++    if (s->read == s->count) {
++        if (filter->resample_source_ended) return 0;
++        int count = voice_get_samples(d, v, (float (*)[2])filter->resample_buf,
++                                      NUM_SAMPLES_PER_FRAME);
++        if (count <= 0) return 0;
++        s->read = 0;
++        s->count = (unsigned int)count;
++    }
++    sample[0] = filter->resample_buf[s->read * 2];
++    sample[1] = filter->resample_buf[s->read * 2 + 1];
++    s->read++;
++    return 1;
++}
+ 
 -    for (in = 0, out = 0; out < requested_num; out++) {
 -        while (f->rs_pos >= 1.0f) {
 -            if (in >= got) goto done;
@@ -3565,21 +3849,9 @@ index 3888697d..17125e43 100644
 -            f->rs_next[0] = src[in][0];    f->rs_next[1] = src[in][1];
 -            in++;
 -            f->rs_pos -= 1.0f;
--        }
--        samples[out][0] = f->rs_last[0] + f->rs_pos * (f->rs_next[0] - f->rs_last[0]);
--        samples[out][1] = f->rs_last[1] + f->rs_pos * (f->rs_next[1] - f->rs_last[1]);
--        f->rs_pos += step;
--    }
--done:
--    if (out == 0 && got == 0) {
--        /* Nothing new and nothing left to interpolate: the voice has stopped
--         * or its stream is empty. voice_process treats 0 as an underrun and
--         * a negative as the end; the voice's active bit says which. */
--        int active = voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
--                                    NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE);
--        return active ? 0 : -1;
--    }
--    return out;
++static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
++                          int requested_num, float rate)
++{
 +    MCPXAPUVoiceFilter *filter = &d->vp.filters[v];
 +    VoiceResampleState s;
 +    int produced = 0;
@@ -3599,7 +3871,10 @@ index 3888697d..17125e43 100644
 +            memcpy(s.pair[0], s.pair[1], sizeof(s.pair[0]));
 +            s.valid = 1;
 +            s.phase -= 1.0;
-+        }
+         }
+-        samples[out][0] = f->rs_last[0] + f->rs_pos * (f->rs_next[0] - f->rs_last[0]);
+-        samples[out][1] = f->rs_last[1] + f->rs_pos * (f->rs_next[1] - f->rs_last[1]);
+-        f->rs_pos += step;
 +        while (s.valid < 2) {
 +            if (!voice_resample_pull(d, v, &s, s.pair[s.valid])) {
 +                /* A temporary stream underrun keeps its interpolation state.
@@ -3626,19 +3901,57 @@ index 3888697d..17125e43 100644
 +        }
 +        produced++;
 +        s.phase += step;
-+    }
+     }
+-done:
+-    if (out == 0 && got == 0) {
+-        /* Nothing new and nothing left to interpolate: the voice has stopped
+-         * or its stream is empty. voice_process treats 0 as an underrun and
+-         * a negative as the end; the voice's active bit says which. */
+-        int active = voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
+-                                    NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE);
+-        return active ? 0 : -1;
 +    if (s.tail && s.phase >= 1.0 && s.valid) {
 +        s.valid = 0;
 +        voice_resample_store(filter, &s);
 +        voice_off(d, v);
 +        return produced;
-+    }
+     }
+-    return out;
 +    voice_resample_store(filter, &s);
 +    return produced;
  }
  
  /* ============================================================
-@@ -1585,7 +1843,7 @@ done:
+  * Voice processing (main per-voice function)
+  * ============================================================ */
+ 
++static void voice_discard_multipass_input(MCPXAPUState *d,
++                         float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME],
++                         uint16_t v)
++{
++    /* Linked destinations can share a bin with the next positional group.
++     * CLEAR_MIX is the boundary, including when this group is silent. The
++     * entire format is set by a single FE method, so the input bin and
++     * CLEAR_MIX flags come from one register read even during a lock. */
++    uint32_t format = voice_get_mask(d, v, NV_PAVS_VOICE_CFG_FMT, UINT32_MAX);
++    const uint32_t flags = NV_PAVS_VOICE_CFG_FMT_MULTIPASS | NV_PAVS_VOICE_CFG_FMT_CLEAR_MIX;
++    if ((format & flags) == flags) {
++        unsigned bin = GET_MASK(format, NV_PAVS_VOICE_CFG_FMT_MULTIPASS_BIN);
++        memset(mixbins[bin], 0, sizeof(mixbins[bin]));
++    }
++}
++
++/* MM3 GP speaker routes and EP stereo downmix. The LFE bin is
++ * omitted from stereo; bins 12, 14 and 15 have a direct path as
++ * well as delayed effects. Crosstalk bins 6-9 are mixed below,
++ * after all hardware multipass destinations have been processed. */
++static const float vp_speaker_gain[NUM_MIXBINS][2] = {
++    {1.0f, 0.0f}, {0.0f, 1.0f}, {0.7071067f, 0.7071067f}, {0.0f, 0.0f},
++    {0.7071067f, 0.0f}, {0.0f, 0.7071067f}, {0.0f, 0.0f}, {0.0f, 0.0f},
++    {0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f},
++    {1.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {0.0f, 1.0f},
++};
++
  static void voice_process(MCPXAPUState *d,
                            float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME],
                            float sample_buf[NUM_SAMPLES_PER_FRAME][2],
@@ -3647,7 +3960,19 @@ index 3888697d..17125e43 100644
  {
      assert(v < MCPX_HW_MAX_VOICES);
      bool stereo = voice_get_mask(d, v, NV_PAVS_VOICE_CFG_FMT,
-@@ -1614,7 +1872,14 @@ static void voice_process(MCPXAPUState *d,
+@@ -1599,7 +1968,10 @@ static void voice_process(MCPXAPUState *d,
+     dbg->stereo = stereo;
+     dbg->paused = paused;
+ 
+-    if (paused) return;
++    if (paused) {
++        voice_discard_multipass_input(d, mixbins, v);
++        return;
++    }
+ 
+     /* Step filter envelope */
+     float ef_value = voice_step_envelope(
+@@ -1614,7 +1986,14 @@ static void voice_process(MCPXAPUState *d,
                                           NV_PAVS_VOICE_TAR_PITCH_LINK_PITCH);
      int8_t ps = (int8_t)voice_get_mask(d, v, NV_PAVS_VOICE_CFG_ENV0,
                                          NV_PAVS_VOICE_CFG_ENV0_EF_PITCHSCALE);
@@ -3663,7 +3988,7 @@ index 3888697d..17125e43 100644
      dbg->rate = rate;
  
      /* Step amplitude envelope */
-@@ -1632,6 +1897,7 @@ static void voice_process(MCPXAPUState *d,
+@@ -1632,6 +2011,7 @@ static void voice_process(MCPXAPUState *d,
      bool multipass = voice_get_mask(d, v, NV_PAVS_VOICE_CFG_FMT,
                                      NV_PAVS_VOICE_CFG_FMT_MULTIPASS) != 0;
      dbg->multipass = multipass;
@@ -3671,7 +3996,7 @@ index 3888697d..17125e43 100644
  
      if (multipass) {
          /* Read from multipass bin */
-@@ -1649,10 +1915,10 @@ static void voice_process(MCPXAPUState *d,
+@@ -1649,10 +2029,10 @@ static void voice_process(MCPXAPUState *d,
          }
      } else {
          int empty = 0;
@@ -3684,7 +4009,7 @@ index 3888697d..17125e43 100644
              int count = voice_resample(d, v, &samples[sample_count],
                                         NUM_SAMPLES_PER_FRAME - sample_count, rate);
              if (count < 0) break;
-@@ -1667,7 +1933,9 @@ static void voice_process(MCPXAPUState *d,
+@@ -1667,7 +2047,9 @@ static void voice_process(MCPXAPUState *d,
  
      int active = voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
                                  NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE);
@@ -3695,7 +4020,7 @@ index 3888697d..17125e43 100644
  
      /* Get volume bins */
      int bin[8];
-@@ -1724,22 +1992,45 @@ static void voice_process(MCPXAPUState *d,
+@@ -1724,22 +2106,45 @@ static void voice_process(MCPXAPUState *d,
          lpf = stereo ? (fmode == 1) : (fmode & 1) != 0;
      }
      if (lpf) {
@@ -3744,7 +4069,27 @@ index 3888697d..17125e43 100644
      }
  
      /* HRTF processing for 3D voices. RECOMP_APU_HRTF=0 turns it off: it is
-@@ -1763,6 +2054,21 @@ static void voice_process(MCPXAPUState *d,
+@@ -1754,7 +2159,18 @@ static void voice_process(MCPXAPUState *d,
+             (uint16_t)voice_get_mask(d, v, NV_PAVS_VOICE_CFG_HRTF_TARGET,
+                                      NV_PAVS_VOICE_CFG_HRTF_TARGET_HANDLE);
+         if (hrtf_handle != HRTF_NULL_HANDLE) {
+-            hrtf_filter_process(&d->vp.filters[v].hrtf, samples, samples);
++            /* The fast stereo monitor can use both ears even when the
++             * underlying voice is mono. Hardware bins select b % channels. */
++            int outputs = (int)channels;
++            if (!stereo && d->monitor.point == MCPX_APU_DEBUG_MON_VP) {
++                const MCPXAPUVoiceFilter *filter = &d->vp.filters[v];
++                if (filter->gain_valid && filter->monitor_gain_prev[1][1] != 0.0f)
++                    outputs = 2;  /* Finish a previous right-ear ramp. */
++                for (int b = 0; b < 8 && outputs == 1; b++)
++                    if (vol[b] != 0xFFF && vp_speaker_gain[bin[b]][1] != 0.0f)
++                        outputs = 2;
++            }
++            hrtf_filter_process(&d->vp.filters[v].hrtf, samples, samples, outputs);
+         }
+     }
+ 
+@@ -1763,6 +2179,21 @@ static void voice_process(MCPXAPUState *d,
       * level as a step every 32 samples turned a voice whose volume the title
       * changes every frame into a buzz of
       * clicks at the frame rate. Ramp from the last frame's gain instead. */
@@ -3766,7 +4111,7 @@ index 3888697d..17125e43 100644
      for (int b = 0; b < 8; b++) {
          float g = ea_value;
          float hr;
-@@ -1772,33 +2078,90 @@ static void voice_process(MCPXAPUState *d,
+@@ -1772,39 +2203,143 @@ static void voice_process(MCPXAPUState *d,
              hr = (float)(1 << d->vp.submix_headroom[bin[b]]);
          }
          g *= attenuate(d, vol[b]) / hr;
@@ -3791,9 +4136,14 @@ index 3888697d..17125e43 100644
 +        gain_f->gain_prev[b] = g;
 +        if (g0 == 0.0f && g == 0.0f && rounding == FE_TONEAREST) {
 +            if (all_finite < 0) {
-+                all_finite = 1;
-+                for (int i = 0; i < NUM_SAMPLES_PER_FRAME * 2 && all_finite; i++)
-+                    all_finite = (vp_float_bits(samples[i / 2][i % 2]) & 0x7F800000u) != 0x7F800000u;
++                const __m128i exponent = _mm_set1_epi32(0x7f800000);
++                __m128i nonfinite = _mm_setzero_si128();
++                for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i += 2) {
++                    __m128i bits = _mm_castps_si128(_mm_loadu_ps(samples[i]));
++                    __m128i special = _mm_cmpeq_epi32(_mm_and_si128(bits, exponent), exponent);
++                    nonfinite = _mm_or_si128(nonfinite, special);
++                }
++                all_finite = !_mm_movemask_epi8(nonfinite);
 +            }
 +            if (all_finite) continue;
 +        }
@@ -3824,11 +4174,6 @@ index 3888697d..17125e43 100644
 +     * it dry makes distant sirens and occluded alarms sound close. */
      if (d->monitor.point == MCPX_APU_DEBUG_MON_VP) {
 -        float g = 0.0f;
-+        static const float side[10][2] = {
-+            {1.0f, 0.0f}, {0.0f, 1.0f}, {0.707f, 0.707f}, {0.5f, 0.5f},
-+            {0.707f, 0.0f}, {0.0f, 0.707f}, {1.0f, 0.0f}, {0.0f, 1.0f},
-+            {0.707f, 0.0f}, {0.0f, 0.707f},
-+        };
 +        float routes[2][2] = {{0}};
 +        float wet[2] = {0};
 +        bool direct = false;
@@ -3838,14 +4183,17 @@ index 3888697d..17125e43 100644
 -            float bg = attenuate(d, vol[b]) / hr;
 -            if (bg > g) g = bg;
 +            int ch = b % channels;
-+            if (bin[b] < 10) {
-+                for (int out = 0; out < 2; out++) {
-+                    /* The fast monitor uses the HRTF ear output directly;
-+                     * the full DSP path above uses its crosstalk mix bins. */
-+                    int src = positional && !stereo ? out : ch;
-+                    routes[out][src] += side[bin[b]][out] * gains[b];
-+                }
++            if (bin[b] < 10 || bin[b] == 12 || bin[b] == 14 || bin[b] == 15) {
 +                direct |= vol[b] != 0xFFF;
++                if (bin[b] >= 6 && bin[b] <= 9)
++                    continue;
++                if (bin[b] >= 12 && (monitor_multipass_bins & (UINT32_C(1) << bin[b])))
++                    continue;
++                for (int out = 0; out < 2; out++) {
++                    /* Direct speaker routes retain their source channels. */
++                    int src = positional && !stereo ? out : ch;
++                    routes[out][src] += vp_speaker_gain[bin[b]][out] * gains[b];
++                }
 +            } else if (!(monitor_multipass_bins & (UINT32_C(1) << bin[b]))) {
 +                /* This is an internal submix when another linked voice owns
 +                 * the bin. Its eventual destination supplies the correct
@@ -3870,13 +4218,63 @@ index 3888697d..17125e43 100644
 +                float initial = ramp ? gain_f->monitor_gain_prev[out][src] : target;
 +                float step = (target - initial) / NUM_SAMPLES_PER_FRAME;
 +                gain_f->monitor_gain_prev[out][src] = target;
++                /* As for the hardware bins, the monitor starts from +0.
++                 * A zero-to-zero route cannot change its finite sums in
++                 * round-to-nearest mode. Preserve nonfinite propagation
++                 * and every nonzero gain ramp. */
++                if (initial == 0.0f && target == 0.0f && all_finite == 1 && rounding == FE_TONEAREST)
++                    continue;
 +                for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
 +                    sample_buf[i][out] += (initial + step * (i + 1)) * samples[i][src];
 +            }
          }
      }
  
-@@ -1842,16 +2205,194 @@ static void vp_trace_positions(MCPXAPUState *d)
+     (void)voice_list;
+ }
+ 
++/* MM3's GP crosstalk cancellation has a unity direct path, a delayed
++ * low-pass copy subtracted from the opposite speaker, and that filter
++ * applied twice to the same speaker. The coefficients and 11-sample delay
++ * are from MM3's running GP program (signed Q1.23 coefficients). The EP
++ * downmixes the rear pair by 1/sqrt(2); both pairs have the same filter.
++ * Apply it to the final hardware bins so linked multipass voices are
++ * counted only at their destinations, just as on the accurate GP path. */
++static void vp_monitor_crosstalk(MCPXAPUState *d,
++                                float bins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME],
++                                float output[NUM_SAMPLES_PER_FRAME][2])
++{
++    const float feed = 0x077ced / 8388608.0f;
++    const float feedback = 0x7645a1 / 8388608.0f;
++    unsigned pos = d->monitor.crosstalk.pos;
++    for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
++        float direct[2], first[2], second[2];
++        for (int ch = 0; ch < 2; ch++) {
++            direct[ch] = bins[6 + ch][i] + 0.7071067f * bins[8 + ch][i];
++            float *delay1 = &d->monitor.crosstalk.delay[ch][0][pos];
++            float *delay2 = &d->monitor.crosstalk.delay[ch][1][pos];
++            float *lp = d->monitor.crosstalk.lowpass[ch];
++            first[ch] = feedback * lp[0] + feed * *delay1;
++            second[ch] = feedback * lp[1] + feed * *delay2;
++            /* A filter tail far below the DSP's 24-bit resolution need
++             * not run into denormal floating-point values over silence. */
++            if (fabsf(first[ch]) < 1e-15f) first[ch] = 0.0f;
++            if (fabsf(second[ch]) < 1e-15f) second[ch] = 0.0f;
++            *delay1 = direct[ch];
++            *delay2 = lp[0] = first[ch];
++            lp[1] = second[ch];
++        }
++        output[i][0] += XBOXRECOMP_APU_VP_MONITOR_GAIN * (direct[0] + second[0] - first[1]);
++        output[i][1] += XBOXRECOMP_APU_VP_MONITOR_GAIN * (direct[1] + second[1] - first[0]);
++        if (++pos == 11) pos = 0;
++    }
++    d->monitor.crosstalk.pos = pos;
++}
++
+ /* ============================================================
+  * VP Frame - Process all voice lists
+  *
+@@ -1842,16 +2377,208 @@ static void vp_trace_positions(MCPXAPUState *d)
      }
  }
  
@@ -4003,23 +4401,36 @@ index 3888697d..17125e43 100644
 +}
 +
 +#ifdef XBOXRECOMP_APU_MIX_HEADROOM
-+/* GP input and the DSP's output are fixed-point. Reserve headroom before the
-+ * float-to-24-bit conversion if simultaneous voices overload a bin or the
-+ * speaker mix. All bins use the same gain, preserving balance and panning.
-+ * The weights describe MM3's standard stereo speaker/crosstalk routes. */
++/* GP input is fixed-point. Reserve headroom before the float-to-24-bit
++ * conversion when simultaneous voices overload a bin. The DSP protects the
++ * actual stereo speaker sum after its delayed crosstalk mix; estimating that
++ * sum here would compress healthy input a second time. All bins use the same
++ * gain, preserving balance and panning. */
 +static void vp_protect_dsp_mix(float bins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME])
 +{
-+    for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
-+        float peak = 0.0f;
++    /* A frame is bin-major. Read four contiguous samples from each bin
++     * rather than scanning all bins at a strided address for every sample.
++     * maxps chooses its second argument for an unordered comparison, so
++     * using the accumulated peak second matches fmaxf ignoring NaNs. */
++    const __m128 absbits = _mm_castsi128_ps(_mm_set1_epi32(0x7fffffff));
++    const __m128 knee = _mm_set1_ps(.8f), one = _mm_set1_ps(1.0f);
++    for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i += 4) {
++        __m128 peak = _mm_setzero_ps();
 +        for (int b = 0; b < NUM_MIXBINS; b++)
-+            peak = fmaxf(peak, fabsf(bins[b][i]));
-+        float common = .707f * bins[2][i] + .5f * bins[3][i];
-+        float left = bins[0][i] + bins[6][i] + .707f * (bins[4][i] + bins[8][i]) + common;
-+        float right = bins[1][i] + bins[7][i] + .707f * (bins[5][i] + bins[9][i]) + common;
-+        peak = fmaxf(peak, fmaxf(fabsf(left), fabsf(right)));
-+        float gain = vp_mix_peak_gain(peak);
-+        if (gain < 1.0f)
-+            for (int b = 0; b < NUM_MIXBINS; b++) bins[b][i] *= gain;
++            peak = _mm_max_ps(_mm_and_ps(_mm_loadu_ps(bins[b] + i), absbits), peak);
++        if (!_mm_movemask_ps(_mm_cmpgt_ps(peak, knee))) continue;
++        float peaks[4];
++        _mm_storeu_ps(peaks, peak);
++        __m128 gain = _mm_set_ps(vp_mix_peak_gain(peaks[3]), vp_mix_peak_gain(peaks[2]),
++                                 vp_mix_peak_gain(peaks[1]), vp_mix_peak_gain(peaks[0]));
++        __m128 active = _mm_cmplt_ps(gain, one);
++        gain = _mm_or_ps(_mm_and_ps(active, gain), _mm_andnot_ps(active, one));
++        for (int b = 0; b < NUM_MIXBINS; b++) {
++            __m128 value = _mm_loadu_ps(bins[b] + i);
++            __m128 limited = _mm_mul_ps(value, gain);
++            _mm_storeu_ps(bins[b] + i, _mm_or_ps(_mm_and_ps(active, limited),
++                                                  _mm_andnot_ps(active, value)));
++        }
 +    }
 +}
 +#endif
@@ -4056,6 +4467,7 @@ index 3888697d..17125e43 100644
  {
 +    uint64_t walked[MCPX_HW_MAX_VOICES / 64] = { 0 };
 +    int active_voices = 0, idle_voices = 0;
++    int64_t lock_deadline = 0;
 +
      /* Initialization and mixing can run on different host threads. Match the
       * current rounding mode once per frame, never once per bin/voice. */
@@ -4071,7 +4483,7 @@ index 3888697d..17125e43 100644
          top = voice_list_regs[list].top;
          current = voice_list_regs[list].current;
          next = voice_list_regs[list].next;
-@@ -1859,31 +2400,90 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
+@@ -1859,31 +2586,95 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
          d->regs[current] = d->regs[top];
  
          for (int i = 0; d->regs[current] != 0xFFFF; i++) {
@@ -4092,6 +4504,8 @@ index 3888697d..17125e43 100644
 -            uint16_t v = (uint16_t)d->regs[current];
 -            d->regs[next] = voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
 -                               NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
+-
+-            if (!voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
 +            if (handle >= MCPX_HW_MAX_VOICES) {
 +                vp_walk_note(d, list, "voice handle out of range", i, handle, previous);
 +                break;
@@ -4124,8 +4538,14 @@ index 3888697d..17125e43 100644
 +                s_next_seen[v] = link + 1;
 +            }
 +            d->regs[next] = link;
- 
-             if (!voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
++
++            voice_spin_lock(d, v);
++            if (is_voice_locked(d, v) && !voice_wait_unlocked(d, v, &lock_deadline)) {
++                /* DirectSound may have made the voice temporarily inactive
++                 * while replacing its sample. Neither mix it nor count this
++                 * as a finished voice until the lock is released. */
++                voice_discard_multipass_input(d, mixbins, v);
++            } else if (!voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
                                  NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)) {
 -                /* One trap at a time, as the hardware's front end takes
 -                 * them: a stopped one hears of this voice next frame. */
@@ -4135,6 +4555,7 @@ index 3888697d..17125e43 100644
 +                /* DirectSound hears about it after the frame, when the frame
 +                 * thread reports each idle voice in turn (next_idle). One it
 +                 * was told about and left in the list has been declined. */
++                voice_discard_multipass_input(d, mixbins, v);
 +                idle_voices++;
 +                if (s_idle_reported[v] && s_idle_declines[v] < UINT16_MAX)
 +                    s_idle_declines[v]++;
@@ -4145,12 +4566,12 @@ index 3888697d..17125e43 100644
 +                s_idle_declines[v] = 0;
 +                s_idle_noted[v] = 0;
                  /* Process voice directly (single-threaded) */
-                 voice_spin_lock(d, v);
+-                voice_spin_lock(d, v);
 -                voice_process(d, mixbins, d->vp.sample_buf, v, list);
-+                if (is_voice_locked(d, v)) voice_wait_unlocked(d, v);
+-                voice_spin_unlock(d, v);
 +                voice_process(d, mixbins, d->vp.sample_buf, v, list, monitor_multipass_bins);
-                 voice_spin_unlock(d, v);
              }
++            voice_spin_unlock(d, v);
              d->regs[current] = d->regs[next];
 +            nodes++;
 +            previous = v;
@@ -4173,10 +4594,11 @@ index 3888697d..17125e43 100644
  
      vp_trace_positions(d);
      vp_stat_report();
-@@ -1893,6 +2493,12 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
+@@ -1893,6 +2684,13 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
      /* VP monitor output */
      if (d->monitor.point == MCPX_APU_DEBUG_MON_VP) {
          int16_t isamp[NUM_SAMPLES_PER_FRAME * 2];
++        vp_monitor_crosstalk(d, mixbins, d->vp.sample_buf);
 +        for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
 +            float *sample = d->vp.sample_buf[i];
 +            float gain = vp_mix_peak_gain(fmaxf(fabsf(sample[0]), fabsf(sample[1])));
@@ -4186,7 +4608,7 @@ index 3888697d..17125e43 100644
          src_float_to_short_array((float *)d->vp.sample_buf, isamp,
                                   NUM_SAMPLES_PER_FRAME * 2);
          int off = (d->ep_frame_div % 8) * NUM_SAMPLES_PER_FRAME;
-@@ -1903,6 +2509,228 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
+@@ -1903,6 +2701,236 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
          memset(d->vp.sample_buf, 0, sizeof(d->vp.sample_buf));
          memset(mixbins, 0, sizeof(float) * NUM_MIXBINS * NUM_SAMPLES_PER_FRAME);
      }
@@ -4242,6 +4664,7 @@ index 3888697d..17125e43 100644
 +                    link = 0xFFFF;
 +            }
 +            if (!(reported[v >> 6] & (1ULL << (v & 63))) &&
++                !is_voice_locked(d, v) &&
 +                !voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
 +                                NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE) &&
 +                (s_idle_declines[v] < VP_IDLE_PATIENCE ||
@@ -4279,8 +4702,15 @@ index 3888697d..17125e43 100644
 +            break;
 +        reported[v >> 6] |= 1ULL << (v & 63);
 +        /* Under the method queue's lock, as the title's methods run: the
-+         * front end must still be free to trap once it is held. */
++         * front end must still be free to trap once it is held, and an idle
++         * voice may have been restarted or locked since the scan. */
 +        qemu_mutex_lock(fe_lock());
++        if (is_voice_locked(d, (uint16_t)v) ||
++            voice_get_mask(d, (uint16_t)v, NV_PAVS_VOICE_PAR_STATE,
++                           NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)) {
++            qemu_mutex_unlock(fe_lock());
++            continue;
++        }
 +        trapped = fe_running(d) && fe_method(d, SE2FE_IDLE_VOICE, (uint32_t)v);
 +        qemu_mutex_unlock(fe_lock());
 +        if (!trapped)
@@ -4415,7 +4845,15 @@ index 3888697d..17125e43 100644
  }
  
  /* ============================================================
-@@ -1956,5 +2784,15 @@ void mcpx_apu_vp_reset(MCPXAPUState *d)
+@@ -1948,6 +2976,7 @@ void mcpx_apu_vp_finalize(MCPXAPUState *d)
+ 
+ void mcpx_apu_vp_reset(MCPXAPUState *d)
+ {
++    memset(&d->monitor.crosstalk, 0, sizeof(d->monitor.crosstalk));
+     d->vp.ssl_base_page = 0;
+     d->vp.hrtf_headroom = 0;
+     memset(d->vp.ssl, 0, sizeof(d->vp.ssl));
+@@ -1956,5 +2985,15 @@ void mcpx_apu_vp_reset(MCPXAPUState *d)
      memset((void *)d->vp.voice_locked, 0, sizeof(d->vp.voice_locked));
      for (int v = 0; v < MCPX_HW_MAX_VOICES; v++) {
          hrtf_filter_init(&d->vp.filters[v].hrtf);
@@ -5074,7 +5512,7 @@ index fc4f01d0..8dde0dca 100644
          interpreted_cycles[dsp->is_gp ? 0 : 1] += dsp->core.instr_cycle;
          /* A START issued by this instruction schedules work for the next
 diff --git a/src/apu/dsp/interp/dsp_cpu.c b/src/apu/dsp/interp/dsp_cpu.c
-index bfc8c42a..1f462e17 100644
+index bfc8c42a..ae320bf6 100644
 --- a/src/apu/dsp/interp/dsp_cpu.c
 +++ b/src/apu/dsp/interp/dsp_cpu.c
 @@ -77,6 +77,16 @@ static void write_memory_disasm(dsp_core_t* dsp, int space, uint32_t address, ui
@@ -5117,7 +5555,74 @@ index bfc8c42a..1f462e17 100644
  static uint32_t dsp_signextend(int bits, uint32_t v);
  
  /* Vector addresses per DSP56300FM Table 2-2, indexed by DSP_INTER_* */
-@@ -438,10 +451,20 @@ static const OpcodeEntry nonparallel_opcodes[] = {
+@@ -214,6 +227,66 @@ static DSP_PREAD_INLINE void dsp_write_xy(dsp_core_t* dsp, int space, uint32_t a
+     else dsp56k_write_memory(dsp, space, address, value);
+ }
+ 
++/* The accumulator data shifter precedes the limiter on a DSP56300 move.
++ * Keep the extension bits signed until AFTER scaling. The old implementation
++ * tested the original extension against the shifted, truncated 24-bit word,
++ * so a sufficiently large scale-up could wrap and a valid scale-down could
++ * saturate. A signed 32-bit upper accumulator plus the low word's top bit
++ * covers the full 56-bit input without losing the sign or overflow. */
++static DSP_PREAD_INLINE bool dsp_limit_accu24(uint32_t a2, uint32_t a1, uint32_t a0,
++                                               uint32_t *sr, uint32_t *result)
++{
++    int32_t upper = (int32_t)((a2 << 24) | a1);
++    unsigned scaling = (*sr >> DSP_SR_S0) & 3;
++    int64_t value = upper;
++    if (scaling == 1) value = upper >> 1;
++    else if (scaling == 2) value = (int64_t)upper * 2 + (a0 >> 23);
++    if (value >= -0x800000 && value <= 0x7fffff) {
++        *result = (uint32_t)value & 0xffffff;
++        return false;
++    }
++    *sr |= 1u << DSP_SR_L;
++    *result = value < 0 ? 0x800000 : 0x7fffff;
++    return true;
++}
++
++#ifdef XBOXRECOMP_APU_MIX_HEADROOM
++/* MM3's speaker crosstalk effect adds its delayed, filtered signals to the
++ * direct mix immediately before these two consecutive accumulator stores.
++ * VP headroom alone cannot predict that history. Apply its existing linked
++ * soft-knee curve to the actual wide stereo sum, before it loses any bits to
++ * the 24-bit limiter. Keep the hardware accumulator and status flag semantics
++ * (the original move still computes its result and L flag). This also keeps
++ * the filter's delay memory independent of the output peak. */
++static DSP_PREAD_INLINE uint32_t dsp_mm3_mixout(dsp_core_t *dsp, uint32_t pc,
++    uint32_t address, uint32_t a2, uint32_t a1, uint32_t b2, uint32_t b1,
++    uint32_t sr, uint32_t value)
++{
++    if (!dsp->is_gp || sr & ((3u << DSP_SR_S0) | (1u << DSP_SR_SA))) return value;
++    int64_t left = (int32_t)((a2 << 24) | a1);
++    int64_t right = (int32_t)((b2 << 24) | b1);
++    int64_t peak = left < 0 ? -left : left;
++    int64_t magnitude = right < 0 ? -right : right;
++    if (magnitude > peak) peak = magnitude;
++    const int64_t knee = 6710886; /* 0.8 of full scale */
++    if (peak <= knee) return value;
++    /* The exact guest routine, including the stereo adds before both stores.
++     * Its output pair is either the front or rear two 32-word speaker bins. */
++    unsigned right_channel = pc == 0xf92;
++    uint32_t bin = (address - 0xc00) / 32;
++    if (address < 0xc00 || (bin != right_channel && bin != 4 + right_channel) ||
++        dsp->pram[0xf8d] != 0x44e600 || dsp->pram[0xf8e] != 0x45e700 ||
++        dsp->pram[0xf8f] != 0x200040 || dsp->pram[0xf90] != 0x200068 ||
++        dsp->pram[0xf91] != 0x565e00 || dsp->pram[0xf92] != 0x575f00 ||
++        dsp->pram[0xf93] != 0x236e00) return value;
++
++    const int64_t span = 0x7fffff - knee;
++    int64_t excess = peak - knee;
++    int64_t output_peak = knee + span * excess / (excess + span);
++    int64_t scaled = (right_channel ? right : left) * output_peak / peak;
++    return (uint32_t)scaled & 0xffffff;
++}
++#endif
+ 
+ #include "dsp_emu.c.inc"
+ #include "dsp_dis.c.inc"
+@@ -438,10 +511,20 @@ static const OpcodeEntry nonparallel_opcodes[] = {
  static bool matches_initialised;
  static uint32_t nonparallel_matches[ARRAY_SIZE(nonparallel_opcodes)][2];
  
@@ -5138,7 +5643,7 @@ index bfc8c42a..1f462e17 100644
  void dsp56k_reset_cpu(dsp_core_t* dsp)
  {
      int i;
-@@ -464,6 +487,10 @@ void dsp56k_reset_cpu(dsp_core_t* dsp)
+@@ -464,6 +547,10 @@ void dsp56k_reset_cpu(dsp_core_t* dsp)
              nonparallel_matches[i][0] = mask;
              nonparallel_matches[i][1] = match;
          }
@@ -5149,7 +5654,7 @@ index bfc8c42a..1f462e17 100644
      }
  
      /* Memory */
-@@ -511,6 +538,7 @@ void dsp56k_reset_cpu(dsp_core_t* dsp)
+@@ -511,6 +598,7 @@ void dsp56k_reset_cpu(dsp_core_t* dsp)
      dsp->exception_debugging = true;
      dsp->disasm_prev_inst_pc = 0xFFFFFFFF;
  }
@@ -5157,7 +5662,7 @@ index bfc8c42a..1f462e17 100644
  
  static const OpcodeEntry *lookup_opcode_slow(uint32_t op) {
      for (int i = 0; i < ARRAY_SIZE(nonparallel_opcodes); i++) {
-@@ -694,6 +722,7 @@ static const char* disasm_get_instruction_text(dsp_core_t* dsp)
+@@ -694,6 +782,7 @@ static const char* disasm_get_instruction_text(dsp_core_t* dsp)
      return dsp->disasm_str_instr2;
  }
  
@@ -5165,7 +5670,7 @@ index bfc8c42a..1f462e17 100644
  void dsp56k_execute_instruction(dsp_core_t* dsp)
  {
      if (dsp->is_waiting || dsp->is_stopped || dsp->is_debugging) {
-@@ -785,6 +814,7 @@ void dsp56k_execute_instruction(dsp_core_t* dsp)
+@@ -785,6 +874,7 @@ void dsp56k_execute_instruction(dsp_core_t* dsp)
      }
  #endif
  }
@@ -5173,7 +5678,7 @@ index bfc8c42a..1f462e17 100644
  
  /**********************************
   *  Update the PC
-@@ -854,6 +884,7 @@ static void dsp_postexecute_update_pc(dsp_core_t* dsp)
+@@ -854,6 +944,7 @@ static void dsp_postexecute_update_pc(dsp_core_t* dsp)
  **********************************/
  
  /* Post a new interrupt to the interrupt table */
@@ -5181,7 +5686,7 @@ index bfc8c42a..1f462e17 100644
  void dsp56k_add_interrupt(dsp_core_t* dsp, uint16_t inter)
  {
      /* detect if this interrupt is used or not */
-@@ -867,6 +898,7 @@ void dsp56k_add_interrupt(dsp_core_t* dsp, uint16_t inter)
+@@ -867,6 +958,7 @@ void dsp56k_add_interrupt(dsp_core_t* dsp, uint16_t inter)
      }
      if (dsp->is_waiting) dsp_postexecute_interrupts(dsp);
  }
@@ -5189,7 +5694,7 @@ index bfc8c42a..1f462e17 100644
  
  static void dsp_postexecute_interrupts(dsp_core_t* dsp)
  {
-@@ -1028,6 +1060,7 @@ static uint32_t peripheral_address(dsp_core_t* dsp, int space, uint32_t address)
+@@ -1028,6 +1120,7 @@ static uint32_t peripheral_address(dsp_core_t* dsp, int space, uint32_t address)
      return address;
  }
  
@@ -5197,7 +5702,7 @@ index bfc8c42a..1f462e17 100644
  uint32_t dsp56k_read_memory(dsp_core_t* dsp, int space, uint32_t address)
  {
      assert((address & 0xFF000000) == 0);
-@@ -1060,7 +1093,9 @@ uint32_t dsp56k_read_memory(dsp_core_t* dsp, int space, uint32_t address)
+@@ -1060,7 +1153,9 @@ uint32_t dsp56k_read_memory(dsp_core_t* dsp, int space, uint32_t address)
          return 0;
      }
  }
@@ -5207,7 +5712,7 @@ index bfc8c42a..1f462e17 100644
  void dsp56k_write_memory(dsp_core_t* dsp, int space, uint32_t address, uint32_t value)
  {
      if (TRACE_DSP_DISASM_MEM)
-@@ -1068,6 +1103,7 @@ void dsp56k_write_memory(dsp_core_t* dsp, int space, uint32_t address, uint32_t
+@@ -1068,6 +1163,7 @@ void dsp56k_write_memory(dsp_core_t* dsp, int space, uint32_t address, uint32_t
      else
          write_memory_raw(dsp, space, address, value);
  }
@@ -5215,7 +5720,7 @@ index bfc8c42a..1f462e17 100644
  
  static void write_memory_raw(dsp_core_t* dsp, int space, uint32_t address, uint32_t value)
  {
-@@ -1095,6 +1131,7 @@ static void write_memory_raw(dsp_core_t* dsp, int space, uint32_t address, uint3
+@@ -1095,6 +1191,7 @@ static void write_memory_raw(dsp_core_t* dsp, int space, uint32_t address, uint3
          assert(address < DSP_PRAM_SIZE);
          stl_le_p(&dsp->pram[address], value);
          dsp->pram_opcache[address] = NULL;
@@ -5223,7 +5728,7 @@ index bfc8c42a..1f462e17 100644
      } else {
          assert(!"Invalid dsp space in write raw memory");
      }
-@@ -1420,7 +1457,7 @@ static uint16_t dsp_asr56(uint32_t *dest, int n)
+@@ -1420,7 +1517,7 @@ static uint16_t dsp_asr56(uint32_t *dest, int n)
      return (carry<<DSP_SR_C);
  }
  
@@ -5232,7 +5737,7 @@ index bfc8c42a..1f462e17 100644
  {
      uint16_t overflow, carry, flg_s, flg_d, flg_r;
  
-@@ -1446,7 +1483,7 @@ static uint16_t dsp_add56(uint32_t *source, uint32_t *dest)
+@@ -1446,7 +1543,7 @@ static uint16_t dsp_add56(uint32_t *source, uint32_t *dest)
      return (overflow<<DSP_SR_L)|(overflow<<DSP_SR_V)|(carry<<DSP_SR_C);
  }
  
@@ -5241,7 +5746,7 @@ index bfc8c42a..1f462e17 100644
  {
      uint16_t overflow, carry, flg_s, flg_d, flg_r, dest_save;
  
-@@ -1473,11 +1510,15 @@ static uint16_t dsp_sub56(uint32_t *source, uint32_t *dest)
+@@ -1473,11 +1570,15 @@ static uint16_t dsp_sub56(uint32_t *source, uint32_t *dest)
      return (overflow<<DSP_SR_L)|(overflow<<DSP_SR_V)|(carry<<DSP_SR_C);
  }
  
@@ -5261,7 +5766,7 @@ index bfc8c42a..1f462e17 100644
      if (source1 & (1<<23)) {
          signe ^= 1;
          source1 = (1<<24) - source1;
-@@ -1486,66 +1527,32 @@ static void dsp_mul56(uint32_t source1, uint32_t source2, uint32_t *dest, uint8_
+@@ -1486,66 +1587,32 @@ static void dsp_mul56(uint32_t source1, uint32_t source2, uint32_t *dest, uint8_
          signe ^= 1;
          source2 = (1<<24) - source2;
      }
@@ -5345,7 +5850,7 @@ index bfc8c42a..1f462e17 100644
          value &= ~(1ULL << (position + 1));
      value &= ~low_mask;
      dest[0] = (uint32_t)(value >> (2*width)) & 0xff;
-@@ -1559,6 +1566,197 @@ static uint32_t dsp_signextend(int bits, uint32_t v) {
+@@ -1559,6 +1626,198 @@ static uint32_t dsp_signextend(int bits, uint32_t v) {
      return (uint32_t)(((int32_t)v << shift) >> shift);
  }
  
@@ -5462,28 +5967,29 @@ index bfc8c42a..1f462e17 100644
 +/* emu_pm_read_accu24 outside SA: the scaled, limited 24-bit value. */
 +static DSP_PREAD_INLINE uint32_t dsp_rb_accu24(uint32_t a2, uint32_t a1, uint32_t a0, uint32_t *sr)
 +{
-+    uint32_t value = (a2 << 24) + a1;
-+    switch (DSP_RB_SCALING(*sr)) {
-+    case 1: value >>= 1; break;
-+    case 2: value <<= 1; value |= (a0 >> 23) & 1; break;
-+    }
-+    value &= BITMASK(24);
-+    if (a2 == 0 && value <= 0x007fffff) return value;
-+    if (a2 == 0xff && value >= 0x00800000) return value;
-+    *sr |= 1u << DSP_SR_L;
-+    return (a2 & (1 << 7)) ? 0x00800000 : 0x007fffff;
++    uint32_t value;
++    dsp_limit_accu24(a2, a1, a0, sr, &value);
++    return value;
 +}
 +
 +/* ADD/SUB/CMP of a 24-bit register to an accumulator. */
 +static DSP_PREAD_INLINE void dsp_rb_add(uint32_t *a2, uint32_t *a1, uint32_t *a0, uint32_t s,
 +                                        int subtract, int store, uint32_t *sr)
 +{
-+    uint32_t d0 = *a2, d1 = *a1, d2 = *a0, s0 = s & (1<<23) ? 0xff : 0x0;
-+    uint32_t newsr = subtract ? dsp_rb_sub56(s0, s, 0, &d0, &d1, &d2) : dsp_rb_add56(s0, s, 0, &d0, &d1, &d2);
-+    if (store) { *a2 = d0; *a1 = d1; *a0 = d2; }
-+    *sr = dsp_rb_ccr(*sr, d0, d1, d2);
++    /* A 24-bit source is aligned with A1, so A0 is unchanged and no carry
++     * propagates from it. The upper 32 bits are a single ordinary integer
++     * operation, with the DSP's carry and overflow at the 32-bit boundary. */
++    uint32_t upper = (*a2 << 24) | *a1;
++    uint32_t operand = (uint32_t)((int32_t)(s << 8) >> 8);
++    uint32_t result = subtract ? upper - operand : upper + operand;
++    uint32_t carry = subtract ? upper < operand : result < upper;
++    uint32_t overflow = (subtract ? (upper ^ operand) : ~(upper ^ operand)) & (upper ^ result);
++    overflow >>= 31;
++    uint32_t d0 = result >> 24, d1 = result & 0xffffff;
++    if (store) { *a2 = d0; *a1 = d1; }
++    *sr = dsp_rb_ccr(*sr, d0, d1, *a0);
 +    *sr &= ~((1u << DSP_SR_V) | (1u << DSP_SR_C));
-+    *sr |= newsr;
++    *sr |= (overflow << DSP_SR_L) | (overflow << DSP_SR_V) | (carry << DSP_SR_C);
 +}
 +
 +/* MPY/MPYR/MAC/MACR of two 24-bit registers. */
@@ -5543,7 +6049,7 @@ index bfc8c42a..1f462e17 100644
  /**********************************
   *  Recompiled programs
   **********************************/
-@@ -1595,17 +1793,167 @@ static uint32_t dsp_signextend(int bits, uint32_t v) {
+@@ -1595,17 +1854,167 @@ static uint32_t dsp_signextend(int bits, uint32_t v) {
          if (DSP_RECOMP_STOPPED) \
              return used; \
      } while (0)
@@ -5717,7 +6223,7 @@ index bfc8c42a..1f462e17 100644
 +}
 +#endif
 diff --git a/src/apu/dsp/interp/dsp_emu.c.inc b/src/apu/dsp/interp/dsp_emu.c.inc
-index 28b0a28e..331c24b9 100644
+index 28b0a28e..d49c5f72 100644
 --- a/src/apu/dsp/interp/dsp_emu.c.inc
 +++ b/src/apu/dsp/interp/dsp_emu.c.inc
 @@ -191,73 +191,79 @@ static DSP_PREAD_INLINE int emu_calc_ea(dsp_core_t* dsp, uint32_t ea_mode, uint3
@@ -5947,6 +6453,99 @@ index 28b0a28e..331c24b9 100644
  {
      return emu_add_sub_arithmetic(dsp, source, dest, true, 0);
  }
+@@ -5379,7 +5392,7 @@ static void emu_pm_8(dsp_core_t* dsp);
+ 
+ static DSP_PREAD_INLINE int emu_pm_read_accu24(dsp_core_t* dsp, int numreg, uint32_t *dest)
+ {
+-    uint32_t scaling, value, reg;
++    uint32_t scaling, reg;
+     int got_limited = 0;
+ 
+     /* Read an accumulator, stores it limited */
+@@ -5403,59 +5416,10 @@ static DSP_PREAD_INLINE int emu_pm_read_accu24(dsp_core_t* dsp, int numreg, uint
+         if (got_limited) dsp->registers[DSP_REG_SR] |= 1u << DSP_SR_L;
+         return got_limited;
+     }
+-    value = (dsp->registers[DSP_REG_A2+reg]) << 24;
+-    value += dsp->registers[DSP_REG_A1+reg];
+-
+-    switch(scaling) {
+-        case 0:
+-            /* No scaling */
+-            break;
+-        case 1:
+-            /* scaling down */
+-            value >>= 1;
+-            break;
+-        case 2:
+-            /* scaling up */
+-            value <<= 1;
+-            value |= (dsp->registers[DSP_REG_A0+reg]>>23) & 1;
+-            break;
+-        /* indeterminate */
+-        case 3:
+-            break;
+-    }
+-
+-    /* limiting ? */
+-    value &= BITMASK(24);
+-
+-    if (dsp->registers[DSP_REG_A2+reg] == 0) {
+-        if (value <= 0x007fffff) {
+-            /* No limiting */
+-            *dest=value;
+-            return 0;
+-        }
+-    }
+-
+-    if (dsp->registers[DSP_REG_A2+reg] == 0xff) {
+-        if (value >= 0x00800000) {
+-            /* No limiting */
+-            *dest=value;
+-            return 0;
+-        }
+-    }
+-
+-    if (dsp->registers[DSP_REG_A2+reg] & (1<<7)) {
+-        /* Limited to maximum negative value */
+-        *dest=0x00800000;
+-        dsp->registers[DSP_REG_SR] |= (1<<DSP_SR_L);
+-        got_limited=1;
+-    } else {
+-        /* Limited to maximal positive value */
+-        *dest=0x007fffff;
+-        dsp->registers[DSP_REG_SR] |= (1<<DSP_SR_L);
+-        got_limited=1;
+-    }
+-
+-    return got_limited;
++    return dsp_limit_accu24(dsp->registers[DSP_REG_A2+reg],
++                            dsp->registers[DSP_REG_A1+reg],
++                            dsp->registers[DSP_REG_A0+reg],
++                            &dsp->registers[DSP_REG_SR], dest);
+ }
+ 
+ static DSP_PREAD_INLINE void emu_pm_0_x(dsp_core_t* dsp, const uint32_t cur_inst, const emu_func_t alu)
+@@ -5883,9 +5847,17 @@ static DSP_PREAD_INLINE void emu_pm_5_x(dsp_core_t* dsp, const uint32_t cur_inst
+     }
+     else {
+         /* Read S */
+-        if ((numreg==DSP_REG_A) || (numreg==DSP_REG_B))
++        if ((numreg==DSP_REG_A) || (numreg==DSP_REG_B)) {
+             emu_pm_read_accu24(dsp, numreg, &value);
+-        else
++#ifdef XBOXRECOMP_APU_MIX_HEADROOM
++            if ((cur_inst == 0x565e00 && dsp->pc == 0xf91) ||
++                (cur_inst == 0x575f00 && dsp->pc == 0xf92))
++                value = dsp_mm3_mixout(dsp, dsp->pc, xy_addr,
++                    dsp->registers[DSP_REG_A2], dsp->registers[DSP_REG_A1],
++                    dsp->registers[DSP_REG_B2], dsp->registers[DSP_REG_B1],
++                    dsp->registers[DSP_REG_SR], value);
++#endif
++        } else
+             value = dsp_move_source(dsp, numreg);
+     }
+ 
 diff --git a/src/apu/dsp/interp/dsp_recomp_threaded.c b/src/apu/dsp/interp/dsp_recomp_threaded.c
 new file mode 100644
 index 00000000..6a8f80f8
@@ -29220,7 +29819,7 @@ index 00000000..4bc3d2ea
 +    return 0;
 +}
 diff --git a/tests/dsp/CMakeLists.txt b/tests/dsp/CMakeLists.txt
-index c60b90ff..41369e7b 100644
+index c60b90ff..080308d9 100644
 --- a/tests/dsp/CMakeLists.txt
 +++ b/tests/dsp/CMakeLists.txt
 @@ -41,7 +41,7 @@ if(DSP_XEMU_REFERENCE_DIR)
@@ -29290,7 +29889,7 @@ index c60b90ff..41369e7b 100644
 +  set(vp_source "${CMAKE_CURRENT_SOURCE_DIR}/../../src/apu/apu_vp.c")
 +  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${vp_source}")
 +  file(READ "${vp_source}" vp_code)
-+  set(cached_decode "decoded = voice_decode_adpcm_block(d, (uint16_t)v, adpcm_decoded,\n                    (const uint8_t *)adpcm_block, block_size, channels);")
++  set(cached_decode "decoded = voice_decode_adpcm_block(d, (uint16_t)v, adpcm_decoded,\n                (const uint8_t *)adpcm_block, block_size, channels);")
 +  set(uncached_decode "adpcm_decode_block(adpcm_decoded, (const uint8_t *)adpcm_block, block_size, channels);\n                decoded = adpcm_decoded;")
 +  string(REPLACE "${cached_decode}" "${uncached_decode}" vp_uncached_code "${vp_code}")
 +  if(vp_uncached_code STREQUAL vp_code)
@@ -29403,7 +30002,7 @@ index c60b90ff..41369e7b 100644
 +  VERBATIM)
 +add_executable(dsp_recomp_equivalence dsp_recomp_equivalence.c ${dsp_interp}/dsp_cpu.c ${dsp_interp}/dsp_recomp_threaded.c ${equivalence_inc})
 +target_include_directories(dsp_recomp_equivalence PRIVATE ../../src/apu/dsp)
-+target_compile_definitions(dsp_recomp_equivalence PRIVATE _CRT_SECURE_NO_WARNINGS DSP_RECOMP_INC="${equivalence_inc}" DSP_RECOMP_SPLIT)
++target_compile_definitions(dsp_recomp_equivalence PRIVATE _CRT_SECURE_NO_WARNINGS DSP_RECOMP_INC="${equivalence_inc}" DSP_RECOMP_SPLIT XBOXRECOMP_APU_MIX_HEADROOM=1)
 +add_test(NAME dsp_recomp_equivalence COMMAND dsp_recomp_equivalence ${equivalence_dir})
 +add_test(NAME dsp_recomp_forced_interpreter COMMAND dsp_recomp_equivalence ${equivalence_dir} --interpreter)
 +add_test(NAME dsp_recomp_equivalence_threaded COMMAND dsp_recomp_equivalence ${equivalence_dir})
@@ -29478,10 +30077,10 @@ index c60b90ff..41369e7b 100644
  
  add_executable(dsp_program_dump_test dsp_program_dump_test.c)
 diff --git a/tests/dsp/apu_dsp_under_test.c b/tests/dsp/apu_dsp_under_test.c
-index 44d2ef1b..6bcf5a72 100644
+index 44d2ef1b..fd4ee56a 100644
 --- a/tests/dsp/apu_dsp_under_test.c
 +++ b/tests/dsp/apu_dsp_under_test.c
-@@ -23,6 +23,7 @@ static void *test_memmove(void *destination, const void *source, size_t size)
+@@ -23,8 +23,14 @@ static void *test_memmove(void *destination, const void *source, size_t size)
  #define memcpy test_memcpy
  #define memmove test_memmove
  #include "../../src/apu/apu_dsp.c"
@@ -29489,6 +30088,13 @@ index 44d2ef1b..6bcf5a72 100644
  
  void dsp_test_publish_pcm_frame(MCPXAPUState *d, const uint8_t *pcm)
  {
+     publish_pcm_frame(d, pcm);
+ }
++
++void dsp_test_convert_mixbin(uint32_t *output, const float *input, unsigned count)
++{
++    convert_mixbin(output, input, count);
++}
 diff --git a/tests/dsp/check_adpcm_short_negative.cmake b/tests/dsp/check_adpcm_short_negative.cmake
 new file mode 100644
 index 00000000..fbc7b90d
@@ -29562,10 +30168,18 @@ index 00000000..411b51c1
 +endif()
 +message(STATUS "Identical GP/EP PCM output histories: ${fingerprint_0}")
 diff --git a/tests/dsp/dsp_apu_test.c b/tests/dsp/dsp_apu_test.c
-index 93b6831a..0a667d11 100644
+index 93b6831a..1b0dc56e 100644
 --- a/tests/dsp/dsp_apu_test.c
 +++ b/tests/dsp/dsp_apu_test.c
-@@ -8,6 +8,15 @@
+@@ -1,5 +1,7 @@
+ #include "apu_state.h"
+ #include "dsp/dsp_dma_regs.h"
++#include "fpconv.h"
++#include <fenv.h>
+ 
+ #define CHECK(condition) do { if (!(condition)) { \
+     fprintf(stderr, "APU DSP check failed at line %d: %s\n", __LINE__, #condition); \
+@@ -8,6 +10,15 @@
  struct McpxApuDebug g_dbg;
  int dsp_test_fail_alloc;
  static uint8_t ram[0x20000];
@@ -29581,7 +30195,7 @@ index 93b6831a..0a667d11 100644
  static void check_capture(const char *prefix, const char *processor)
  {
      char path[1024];
-@@ -53,8 +62,38 @@ uint8_t *mcpx_apu_phys(uint64_t addr)
+@@ -53,8 +64,38 @@ uint8_t *mcpx_apu_phys(uint64_t addr)
  static void run_locked_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME])
  {
      qemu_mutex_lock(&d->dsp_lock);
@@ -29620,7 +30234,7 @@ index 93b6831a..0a667d11 100644
  }
  
  static DWORD WINAPI looping_frame(void *opaque)
-@@ -64,6 +103,13 @@ static DWORD WINAPI looping_frame(void *opaque)
+@@ -64,15 +105,100 @@ static DWORD WINAPI looping_frame(void *opaque)
      return 0;
  }
  
@@ -29631,10 +30245,44 @@ index 93b6831a..0a667d11 100644
 +    return 0;
 +}
 +
++/* Compare the production transfer against the scalar fixed-point conversion,
++ * including endpoint-adjacent values and directed rounding. */
++extern void dsp_test_convert_mixbin(uint32_t *, const float *, unsigned);
++static void test_mixbin_conversion(void)
++{
++    static const int modes[] = {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO};
++    static const float boundary[] = {
++        -2.0f, -1.0f, -0x1.fffffep-1f, -0x1.fffffcp-1f,
++        -0x1p-24f, -0x1p-23f, -0.0f, 0.0f, 0x1p-24f, 0x1p-23f,
++        0x1.fffffcp-1f, 0x1.fffffep-1f, 1.0f, 2.0f, INFINITY, -INFINITY,
++        NAN, 0x1p-149f, -0x1p-149f,
++    };
++    float input[257];
++    uint32_t output[257];
++    uint32_t seed = 1;
++    int original = fegetround();
++    for (unsigned mode = 0; mode < sizeof(modes) / sizeof(*modes); mode++) {
++        CHECK(fesetround(modes[mode]) == 0);
++        for (unsigned pass = 0; pass < 100; pass++) {
++            memcpy(input, boundary, sizeof(boundary));
++            for (unsigned i = sizeof(boundary) / sizeof(*boundary); i < 257; i++) {
++                seed = seed * 1664525u + 1013904223u;
++                memcpy(input + i, &seed, sizeof(seed));
++                /* Exclude signalling NaNs, which may raise an FP exception. */
++                if ((seed & 0x7fc00000u) == 0x7f800000u) input[i] = NAN;
++            }
++            dsp_test_convert_mixbin(output, input, 257);
++            for (unsigned i = 0; i < 257; i++) CHECK(output[i] == float_to_24b(input[i]));
++        }
++    }
++    CHECK(fesetround(original) == 0);
++}
++
  int main(void)
  {
++    test_mixbin_conversion();
      MCPXAPUState *d = calloc(1, sizeof(*d));
-@@ -71,8 +117,52 @@ int main(void)
+     CHECK(d);
      d->ram_ptr = ram;
      qemu_mutex_init(&d->lock);
      qemu_mutex_init(&d->dsp_lock);
@@ -29687,7 +30335,7 @@ index 93b6831a..0a667d11 100644
      if (getenv("DSP_TEST_CAPTURE_WAIT")) {
          DSPState *gp = d->gp.dsp;
          d->regs[NV_PAPU_GPSADDR] = 0x1000;
-@@ -469,10 +559,13 @@ int main(void)
+@@ -469,10 +595,13 @@ int main(void)
      mcpx_apu_dsp_pcm_consumed(d);
      CHECK(d->monitor.ep_pcm_head == 1024 && d->monitor.ep_pcm_queued == 1024);
      d->monitor.ep_pcm_offset = 512;
@@ -29701,7 +30349,23 @@ index 93b6831a..0a667d11 100644
      CHECK(d->monitor.ep_pcm_offset == 0 && d->monitor.ep_pcm_queued == 0 &&
            d->monitor.ep_pcm_head == 0 && !d->monitor.ep_pcm_ready);
      /* Failed EP DMA must not publish its payload as native host PCM. */
-@@ -597,6 +690,15 @@ int main(void)
+@@ -571,9 +700,13 @@ int main(void)
+     CHECK(thread);
+     bool running = false;
+     for (unsigned attempt = 0; attempt < 1000 && !running; attempt++) {
+-        qemu_mutex_lock(&d->dsp_lock);
++        /* A guest looping on JMP 0 keeps the worker lock until a control
++         * request is pending. Poll through the same handoff as MMIO. */
++        qemu_mutex_lock(&d->lock);
++        apu_dsp_control_lock(d);
+         running = d->gp.dsp->core.cycle_count >= 1000 && !d->gp.dsp->core.is_idle;
+-        qemu_mutex_unlock(&d->dsp_lock);
++        apu_dsp_control_unlock(d);
++        qemu_mutex_unlock(&d->lock);
+         if (!running) Sleep(1);
+     }
+     CHECK(running);
+@@ -597,6 +730,15 @@ int main(void)
      free(d->gp.dsp);
      free(d->ep.dsp);
      free(d->monitor.ep_pcm_queue);
@@ -29717,6 +30381,61 @@ index 93b6831a..0a667d11 100644
      free(d);
      puts("Guest DSP bootstrap, MMIO, DMA command completion and native PCM frame passed");
      return 0;
+diff --git a/tests/dsp/dsp_cpu_test.c b/tests/dsp/dsp_cpu_test.c
+index 728157f1..3c96c1d9 100644
+--- a/tests/dsp/dsp_cpu_test.c
++++ b/tests/dsp/dsp_cpu_test.c
+@@ -2474,6 +2474,42 @@ static void check_reverse_agu(dsp_core_t *core)
+     }
+ }
+ 
++static void check_scaled_accumulator_moves(dsp_core_t *core)
++{
++    const int32_t values[] = {INT32_MIN, -0x1000002, -0x1000001, -0x1000000,
++        -0x800001, -0x800000, -0x7fffff, -0x400001, -0x400000, -0x3fffff,
++        -1, 0, 1, 0x3fffff, 0x400000, 0x400001, 0x7fffff, 0x800000,
++        0xffffff, 0x1000000, 0x1000001, INT32_MAX};
++    for (unsigned accumulator = 0; accumulator < 2; accumulator++)
++    for (unsigned scale = 0; scale < 3; scale++)
++    for (unsigned sticky = 0; sticky < 2; sticky++)
++    for (unsigned bit = 0; bit < 2; bit++)
++    for (unsigned i = 0; i < sizeof(values)/sizeof(values[0]); i++) {
++        uint32_t upper = (uint32_t)values[i];
++        uint32_t low = 0x123456 | (bit << 23);
++        uint32_t sr = (scale << DSP_SR_S0) | (sticky << DSP_SR_L);
++        core->registers[DSP_REG_A2 + accumulator] = upper >> 24;
++        core->registers[DSP_REG_A1 + accumulator] = upper & 0xffffff;
++        core->registers[DSP_REG_A0 + accumulator] = low;
++        core->registers[DSP_REG_SR] = sr;
++        int64_t value = values[i];
++        if (scale == 1) value = value/2 - (value < 0 && value%2);
++        if (scale == 2) value = value*2 + bit;
++        if (value < -0x800000) { value = -0x800000; sr |= 1u << DSP_SR_L; }
++        if (value > 0x7fffff) { value = 0x7fffff; sr |= 1u << DSP_SR_L; }
++        core->pc = 0x100;
++        dsp56k_write_memory(core, DSP_SPACE_P, 0x100,
++                           0x21c400 | (accumulator << 13)); /* MOVE A/B,X0 */
++        dsp56k_execute_instruction(core);
++        CHECK(core->registers[DSP_REG_X0] == ((uint32_t)value & 0xffffff));
++        CHECK(core->registers[DSP_REG_SR] == sr);
++        CHECK(core->registers[DSP_REG_A2 + accumulator] == (upper >> 24));
++        CHECK(core->registers[DSP_REG_A1 + accumulator] == (upper & 0xffffff));
++        CHECK(core->registers[DSP_REG_A0 + accumulator] == low);
++        CHECK(core->pc == 0x101);
++    }
++}
++
+ static void check_immediate_logic(dsp_core_t *core)
+ {
+     const uint32_t values[] = {0, 1, 0x3f, 0x800000, 0xffffff, 0xa55a5a};
+@@ -3100,6 +3136,7 @@ int main(int argc, char **argv)
+     check_io_bit_branches(gp);
+     check_indirect_bit_branches(gp);
+     check_long_offset_moves(gp);
++    check_scaled_accumulator_moves(gp);
+     check_immediate_logic(gp);
+     check_io_bit_jumps(gp);
+     check_register_branches(gp);
 diff --git a/tests/dsp/dsp_frame_replay.c b/tests/dsp/dsp_frame_replay.c
 index 51441d59..91dc2141 100644
 --- a/tests/dsp/dsp_frame_replay.c
@@ -30149,10 +30868,10 @@ index 00000000..cb959f73
 +}
 diff --git a/tests/dsp/dsp_recomp_equivalence.c b/tests/dsp/dsp_recomp_equivalence.c
 new file mode 100644
-index 00000000..4f4fdea6
+index 00000000..3e2673fc
 --- /dev/null
 +++ b/tests/dsp/dsp_recomp_equivalence.c
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,183 @@
 +#include "dsp.h"
 +#include <stdio.h>
 +#include <stdlib.h>
@@ -30222,6 +30941,51 @@ index 00000000..4f4fdea6
 +        if (actual->is_waiting || actual->is_stopped || actual->is_idle) break;
 +    }
 +}
++
++static void check_mm3_output(dsp_core_t *initial, dsp_core_t *reference, dsp_core_t *actual)
++{
++    /* The captured GP overflow was in B, while A was within range. Both
++     * words must take the same gain from the wide accumulators. */
++    for (unsigned mode = 0; mode < 5; mode++)
++    for (unsigned budget = 0; budget < 2; budget++)
++    for (unsigned rear = 0; rear < 2; rear++) {
++        *reference = *actual = *initial;
++        actual->is_gp = mode != 2;
++        actual->pc = 0xf91;
++        unsigned l = rear ? 0x80 : 0, r = l + 0x20;
++        if (mode == 3) { l += 0x100; r += 0x100; }
++        actual->registers[DSP_REG_R6] = 0xc00 + l;
++        actual->registers[DSP_REG_R7] = 0xc00 + r;
++        actual->registers[DSP_REG_SR] = 0;
++        actual->registers[DSP_REG_A2] = 0;
++        actual->registers[DSP_REG_A1] = 0x400000;
++        actual->registers[DSP_REG_A0] = 0;
++        actual->registers[DSP_REG_B2] = 0xff;
++        actual->registers[DSP_REG_B1] = mode == 4 ? 0xc00000 : 0x7cf3be;
++        actual->registers[DSP_REG_B0] = 0x9fbc92;
++        if (mode == 1) actual->pram[0xf8d] ^= 1; /* wrong program */
++        *reference = *actual;
++        if (budget) {
++            while (actual->pc < 0xf93)
++                compare_blocks(reference, actual, 1, (0xf93 - actual->pc) * 2);
++        } else compare(reference, actual, 2);
++        CHECK(actual->pc == 0xf93);
++        int32_t left = (int32_t)(actual->mixbuffer[l] << 8) >> 8;
++        int32_t right = (int32_t)(actual->mixbuffer[r] << 8) >> 8;
++        if (mode == 0) {
++            CHECK(left > 0 && left < 0x400000);
++            CHECK(right > -0x800000 && right < -0x666666);
++            /* Gain ratio holds to integer rounding in each channel. */
++            int64_t error = (int64_t)left * -0x830c42 - (int64_t)right * 0x400000;
++            CHECK(error >= -0x1000000 && error <= 0x1000000);
++        } else {
++            CHECK(left == 0x400000);
++            CHECK(right == (mode == 4 ? -0x400000 : -0x800000));
++        }
++        CHECK(actual->registers[DSP_REG_B1] == (mode == 4 ? 0xc00000 : 0x7cf3be));
++        CHECK(actual->registers[DSP_REG_SR] == (mode == 4 ? 0 : 1u << DSP_SR_L));
++    }
++}
 +int main(int argc, char **argv)
 +{
 +    CHECK(argc == 2 || argc == 3);
@@ -30243,6 +31007,7 @@ index 00000000..4f4fdea6
 +    initial->is_idle = false;
 +    initial->registers[DSP_REG_SR] = 0;
 +    initial->registers[DSP_REG_X0] = 3;
++    check_mm3_output(initial, reference, actual);
 +    const unsigned starts[] = {0x100, 0x110, 0x120, 0x130, 0x140, 0x200, 0x210};
 +    for (unsigned gp = 0; gp < 2; ++gp)
 +    for (unsigned i = 0; i < sizeof(starts)/sizeof(*starts); ++i) {
@@ -30292,10 +31057,10 @@ index 00000000..4f4fdea6
 +}
 diff --git a/tests/dsp/dsp_recomp_fixture.c b/tests/dsp/dsp_recomp_fixture.c
 new file mode 100644
-index 00000000..4d933e92
+index 00000000..41c685c9
 --- /dev/null
 +++ b/tests/dsp/dsp_recomp_fixture.c
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,37 @@
 +#include "dsp.h"
 +#include <stdio.h>
 +#include <stdlib.h>
@@ -30317,6 +31082,14 @@ index 00000000..4d933e92
 +    program[0x140] = 0x000086; /* WAIT */
 +    program[0x200] = 0x44f400; /* MOVE #xxxxxx,X0 */
 +    program[0x201] = 0x123456;
++    /* GPA stereo output pattern used to test the title-only linked limiter. */
++    program[0xf8d] = 0x44e600; /* MOVE X:(R6),X0 */
++    program[0xf8e] = 0x45e700; /* MOVE X:(R7),X1 */
++    program[0xf8f] = 0x200040; /* ADD X0,A */
++    program[0xf90] = 0x200068; /* ADD X1,B */
++    program[0xf91] = 0x565e00; /* MOVE A,X:(R6)+ */
++    program[0xf92] = 0x575f00; /* MOVE B,X:(R7)+ */
++    program[0xf93] = 0x236e00; /* MOVE N3,A */
 +    for (unsigned i = 0; i < 2; ++i) {
 +        char path[1024];
 +        snprintf(path, sizeof(path), "%s/%s.p.bin", argv[1], i ? "ep" : "gp");
@@ -30782,7 +31555,7 @@ index 00000000..e7c190ed
 +    return 0;
 +}
 diff --git a/tests/dsp/hrtf_filter_test.c b/tests/dsp/hrtf_filter_test.c
-index d96a36db..30850840 100644
+index d96a36db..59663c73 100644
 --- a/tests/dsp/hrtf_filter_test.c
 +++ b/tests/dsp/hrtf_filter_test.c
 @@ -72,10 +72,21 @@ static void check_stereo_targets(void)
@@ -30808,7 +31581,21 @@ index d96a36db..30850840 100644
  }
  
  int main(void)
-@@ -109,6 +120,60 @@ int main(void)
+@@ -97,11 +108,11 @@ int main(void)
+             input(left, frame % 3); memcpy(right, left, sizeof left);
+             if (inplace) {
+                 reference_process(&reference, left, left);
+-                hrtf_filter_process(&actual, right, right);
++                hrtf_filter_process(&actual, right, right, 2);
+                 CHECK(!memcmp(left, right, sizeof left));
+             } else {
+                 reference_process(&reference, left, left_out);
+-                hrtf_filter_process(&actual, right, right_out);
++                hrtf_filter_process(&actual, right, right_out, 2);
+                 CHECK(!memcmp(left_out, right_out, sizeof left_out));
+                 CHECK(!memcmp(left, right, sizeof left));
+             }
+@@ -109,6 +120,64 @@ int main(void)
              ++frames;
          }
      }
@@ -30843,8 +31630,12 @@ index d96a36db..30850840 100644
 +            input(left, frame % 5 == 0 ? 1 : 2);
 +            memcpy(right, left, sizeof left);
 +            reference_process(&reference, left, left);
-+            hrtf_filter_process(&actual, right, right);
-+            CHECK(!memcmp(left, right, sizeof left));
++            /* Switch between hardware mono and the stereo monitor. Both
++             * histories must remain valid across a change of route. */
++            int channels = frame % 3 == 0 ? 2 : 1;
++            hrtf_filter_process(&actual, right, right, channels);
++            for (int n = 0; n < HRTF_SAMPLES_PER_FRAME; n++)
++                CHECK(!memcmp(left[n], right[n], channels * sizeof(float)));
 +            CHECK(!memcmp(&reference, &actual, sizeof reference));
 +            ++frames;
 +        }
@@ -30860,7 +31651,7 @@ index d96a36db..30850840 100644
 +            input(left, 2);
 +            memcpy(right, left, sizeof left);
 +            hrtf_filter_process_reference(&reference, left, left);
-+            hrtf_filter_process(&actual, right, right);
++            hrtf_filter_process(&actual, right, right, 2);
 +            CHECK(!memcmp(left, right, sizeof left));
 +            CHECK(!memcmp(&reference, &actual, sizeof reference));
 +            ++frames;
@@ -31699,10 +32490,10 @@ index 00000000..21ab78e7
 +}
 diff --git a/tests/dsp/vp_idle_report_test.c b/tests/dsp/vp_idle_report_test.c
 new file mode 100644
-index 00000000..f4d21d97
+index 00000000..526bd37d
 --- /dev/null
 +++ b/tests/dsp/vp_idle_report_test.c
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,221 @@
 +/* Execute the production idle-voice reports and voice check: every idle voice
 + * of a frame is offered to DirectSound in list order, one trap and interrupt
 + * each, even behind a voice it keeps declining; a declined voice backs off;
@@ -31808,6 +32599,22 @@ index 00000000..f4d21d97
 +    d->regs[NV_PAPU_FETFORCE1] = NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE;
 +    for (int l = 0; l < 3; l++) d->regs[voice_list_regs[l].top] = 0xFFFF;
 +
++    /* A locked voice can temporarily be inactive during a buffer update.
++     * Do not unlink it, and still report an unlocked finished voice after it. */
++    unsigned transaction[] = { 65, 66 };
++    make_list(0, transaction, 2);
++    voice_lock(d, 65, true);
++    mcpx_apu_vp_frame(d, mixbins);
++    CHECK(g_apu_vp_idle_voices == 1);
++    CHECK(mcpx_apu_vp_report_idle(d, directsound_isr) == 1);
++    CHECK(heard_count == 1 && heard[0] == 66);
++    CHECK(in_list(0, 65) && !in_list(0, 66));
++    voice_lock(d, 65, false);
++    mcpx_apu_vp_frame(d, mixbins);
++    CHECK(mcpx_apu_vp_report_idle(d, directsound_isr) == 1);
++    CHECK(heard_count == 2 && heard[1] == 65 && !in_list(0, 65));
++    heard_count = 0;
++
 +    /* One frame: a declined voice first, an active one, two finished ones
 +     * behind them, and one in the 3D list. All four idle voices are heard,
 +     * in list order; the declined one stays. One report per frame left the
@@ -31905,15 +32712,15 @@ index 00000000..f4d21d97
 +    CHECK(s_idle_since_ms[70] == 0);
 +
 +    free(d);
-+    puts("VP idle reports: every idle voice in list order/declined stays/undelivered waits/halted/disabled/backoff/reset/voice check PASS");
++    puts("VP idle reports: locked voice skipped/every idle voice in list order/declined stays/undelivered waits/halted/disabled/backoff/reset/voice check PASS");
 +    return 0;
 +}
 diff --git a/tests/dsp/vp_monitor_mix_test.c b/tests/dsp/vp_monitor_mix_test.c
 new file mode 100644
-index 00000000..9d6f2a6d
+index 00000000..8b29caca
 --- /dev/null
 +++ b/tests/dsp/vp_monitor_mix_test.c
-@@ -0,0 +1,372 @@
+@@ -0,0 +1,474 @@
 +/* The voice-only mix used while the GP/EP DSPs are off (RECOMP_APU_DSP=0):
 + * production voice_process on known PCM. A 3D voice whose direct path is
 + * silenced by distance must not play its reverb send dry (a police siren
@@ -31948,6 +32755,7 @@ index 00000000..9d6f2a6d
 +enum { VOICE_3D = 3, VOICE_2D = 100, PCM_ADDRESS = 0x30000, PCM_FRAMES = 256 };
 +static const float PCM = 16384.0f / 32768.0f;
 +static const float LEVEL = XBOXRECOMP_APU_VP_MONITOR_GAIN;
++static const float CROSSTALK_DC = 0.82276f;
 +
 +static void set_bin(MCPXAPUState *d, uint16_t v, int b, unsigned bin, unsigned volume)
 +{
@@ -32009,7 +32817,7 @@ index 00000000..9d6f2a6d
 +    d->vp.hrtf_submix[2] = 7; d->vp.hrtf_submix[3] = 9;
 +}
 +
-+/* Two frames (the first settles the ramp); the second frame's output. */
++/* Return the last frame's output, after any requested ramp/filter settling. */
 +static void mix(MCPXAPUState *d, uint16_t v, float out[32][2], int frames)
 +{
 +    float bins[NUM_MIXBINS][32];
@@ -32017,15 +32825,56 @@ index 00000000..9d6f2a6d
 +        memset(bins, 0, sizeof(bins));
 +        memset(out, 0, sizeof(float) * 64);
 +        voice_process(d, bins, out, v, 0, 0);
++        vp_monitor_crosstalk(d, bins, out);
 +    }
 +}
 +
 +static int close_to(float a, float b) { return fabsf(a - b) < 0.0005f; }
 +
++static void check_crosstalk_transfer(MCPXAPUState *d)
++{
++    /* Delta from replaying MM3's captured GP frame twice, with a single
++     * 0x10000 impulse in front-left crosstalk bin 6 on the second replay.
++     * Fixed-point rounding and the GP's existing filter history account
++     * for the small difference from the continuous floating-point model. */
++    static const int own[32] = {
++        65536, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++        0, 0, 0, 0, 0, 0, 224, 415, 575, 709, 819, 908, 978, 1032, 1073, 1102
++    };
++    static const int opposite[32] = {
++        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -3833, -3542, -3273, -3025, -2795,
++        -2582, -2386, -2205, -2037, -1882, -1739, -1607, -1484, -1371, -1267,
++        -1171, -1082, -1000, -924, -853, -788
++    };
++    for (int rear = 0; rear < 2; rear++) {
++        for (int ch = 0; ch < 2; ch++) {
++            float bins[NUM_MIXBINS][32] = {{0}}, out[32][2] = {{0}};
++            memset(&d->monitor.crosstalk, 0, sizeof(d->monitor.crosstalk));
++            bins[6 + 2 * rear + ch][0] = 65536.0f / 8388608.0f;
++            const float scale = rear ? 0.7071067f : 1.0f;
++            vp_monitor_crosstalk(d, bins, out);
++            for (int i = 0; i < 32; i++) {
++                CHECK(fabsf(out[i][ch] * 8388608.0f / LEVEL - own[i] * scale) < 8.0f);
++                CHECK(fabsf(out[i][1 - ch] * 8388608.0f / LEVEL - opposite[i] * scale) < 8.0f);
++            }
++            /* The tail survives a VP frame boundary, then decays. */
++            memset(bins, 0, sizeof(bins));
++            memset(out, 0, sizeof(out));
++            vp_monitor_crosstalk(d, bins, out);
++            CHECK(out[0][ch] > 0 && out[0][1 - ch] < 0);
++            for (int f = 0; f < 24; f++) {
++                memset(out, 0, sizeof(out));
++                vp_monitor_crosstalk(d, bins, out);
++            }
++            CHECK(out[31][ch] == 0.0f && out[31][1 - ch] == 0.0f);
++        }
++    }
++}
++
 +static void monitor_period(MCPXAPUState *d)
 +{
 +    float bins[NUM_MIXBINS][32] = {{0}};
-+    for (int f = 0; f < 2; f++) {
++    for (int f = 0; f < 12; f++) {
 +        memset(d->monitor.frame_buf, 0, sizeof(d->monitor.frame_buf));
 +        mcpx_apu_vp_frame(d, bins);
 +    }
@@ -32054,7 +32903,7 @@ index 00000000..9d6f2a6d
 +    /* A source sends to bin20, then the active positional multipass voice
 +     * reads it at -20 dB. The source must never bypass that spatial gain. */
 +    monitor_period(d);
-+    CHECK(abs(d->monitor.frame_buf[31][0] - 1638) <= 1);
++    CHECK(abs(d->monitor.frame_buf[31][0] - 1348) <= 1);
 +    CHECK(d->monitor.frame_buf[31][0] == d->monitor.frame_buf[31][1]);
 +    set_bin(d, VOICE_3D, 0, 6, 0xFFF);
 +    set_bin(d, VOICE_3D, 2, 7, 0xFFF);
@@ -32116,7 +32965,7 @@ index 00000000..9d6f2a6d
 +        memset(bins, 0, sizeof(bins));
 +        mcpx_apu_vp_frame(d, bins);
 +        for (unsigned i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
-+            CHECK(bins[6][i] > 0 && bins[0][i] + bins[6][i] < 1.0f);
++            CHECK(bins[6][i] > 0 && bins[6][i] < 1.0f);
 +            CHECK(float_to_24b(bins[6][i]) < 0x7FFFFF);
 +            CHECK(close_to(bins[0][i] * 8.0f, bins[6][i]));
 +            CHECK(close_to(bins[6][i], bins[7][i]));
@@ -32137,14 +32986,57 @@ index 00000000..9d6f2a6d
 +}
 +
 +
++/* Scalar input limiter model: bit-for-bit including inactive samples,
++ * pan/effects sends and IEEE nonfinite values. */
++static void reference_dsp_mix(float bins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME])
++{
++    for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
++        float peak = 0.0f;
++        for (int b = 0; b < NUM_MIXBINS; b++) peak = fmaxf(peak, fabsf(bins[b][i]));
++        float gain = vp_mix_peak_gain(peak);
++        if (gain < 1.0f)
++            for (int b = 0; b < NUM_MIXBINS; b++) bins[b][i] *= gain;
++    }
++}
++
++static void check_dsp_mix_vector(void)
++{
++    static const int modes[] = {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO};
++    float bins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME];
++    float expected[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME];
++    uint32_t seed = 1;
++    int original = fegetround();
++    for (unsigned mode = 0; mode < sizeof(modes) / sizeof(*modes); mode++) {
++        CHECK(fesetround(modes[mode]) == 0);
++        for (unsigned pass = 0; pass < 25; pass++) {
++            for (unsigned b = 0; b < NUM_MIXBINS; b++) for (unsigned i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
++                seed = seed * 1664525u + 1013904223u;
++                bins[b][i] = (float)(int16_t)(seed >> 16) / (pass % 2 ? 8192.0f : 65536.0f);
++            }
++            bins[0][0] = -0.0f;
++            bins[3][5] = NAN;
++            bins[4][5] = 3.0f;
++            bins[3][7] = INFINITY;
++            bins[7][9] = -INFINITY;
++            memcpy(expected, bins, sizeof(bins));
++            reference_dsp_mix(expected);
++            vp_protect_dsp_mix(bins);
++            CHECK(!memcmp(bins, expected, sizeof(bins)));
++        }
++    }
++    CHECK(fesetround(original) == 0);
++}
++
 +int main(void)
 +{
++    check_dsp_mix_vector();
 +    static MCPXAPUState state;
 +    MCPXAPUState *d = &state;
 +    float out[32][2];
 +
 +    /* A far 3D siren: direct path silent, reverb send (I3DL2) at 0 dB. */
 +    setup(d);
++    check_crosstalk_transfer(d);
 +    voice(d, VOICE_3D);
 +    set_bin(d, VOICE_3D, 4, 10, 0);
 +    mix(d, VOICE_3D, out, 2);
@@ -32154,17 +33046,19 @@ index 00000000..9d6f2a6d
 +    voice(d, VOICE_3D);
 +    set_bin(d, VOICE_3D, 0, 6, 0);
 +    set_bin(d, VOICE_3D, 2, 7, 0);
-+    mix(d, VOICE_3D, out, 2);
-+    CHECK(close_to(out[31][0], LEVEL * PCM) && close_to(out[31][1], LEVEL * PCM));
++    mix(d, VOICE_3D, out, 12);
++    CHECK(close_to(out[31][0], CROSSTALK_DC * LEVEL * PCM) && close_to(out[31][1], CROSSTALK_DC * LEVEL * PCM));
 +
 +    /* To the left: only the left crosstalk bins. */
 +    voice(d, VOICE_3D);
 +    set_bin(d, VOICE_3D, 0, 6, 0);
 +    set_bin(d, VOICE_3D, 1, 8, 0);
-+    mix(d, VOICE_3D, out, 2);
-+    CHECK(close_to(out[31][0], 1.707f * LEVEL * PCM) && out[31][1] == 0.0f);
++    mix(d, VOICE_3D, out, 12);
++    CHECK(close_to(out[31][0], 1.7071067f * 1.59249f * LEVEL * PCM));
++    CHECK(close_to(out[31][1], -1.7071067f * 0.76974f * LEVEL * PCM));
 +
 +    /* A 2D voice on the front-left speaker stays on the left. */
++    memset(&d->monitor.crosstalk, 0, sizeof(d->monitor.crosstalk));
 +    voice(d, VOICE_2D);
 +    set_bin(d, VOICE_2D, 0, 0, 0);
 +    set_bin(d, VOICE_2D, 1, 1, 0xFFF);
@@ -32176,6 +33070,20 @@ index 00000000..9d6f2a6d
 +    set_bin(d, VOICE_2D, 0, 2, 64 * 20);
 +    mix(d, VOICE_2D, out, 2);
 +    CHECK(close_to(out[31][0], 0.0707f * LEVEL * PCM) && close_to(out[31][1], 0.0707f * LEVEL * PCM));
++
++    /* MM3's GP/EP replay confirms no LFE contribution in stereo, and an
++     * immediate unity contribution from the effect paths 12, 14 and 15. */
++    voice(d, VOICE_2D);
++    set_bin(d, VOICE_2D, 0, 3, 0);
++    mix(d, VOICE_2D, out, 2);
++    CHECK(out[31][0] == 0.0f && out[31][1] == 0.0f);
++    voice(d, VOICE_2D);
++    set_bin(d, VOICE_2D, 0, 12, 0);
++    set_bin(d, VOICE_2D, 1, 14, 64 * 20);
++    set_bin(d, VOICE_2D, 2, 15, 64 * 20);
++    mix(d, VOICE_2D, out, 2);
++    CHECK(close_to(out[31][0], 1.1f * PCM * LEVEL));
++    CHECK(close_to(out[31][1], 1.1f * PCM * LEVEL));
 +
 +    /* A 2D voice routed only through an effect send keeps its level. */
 +    voice(d, VOICE_2D);
@@ -32217,8 +33125,8 @@ index 00000000..9d6f2a6d
 +    d->vp.hrtf_headroom = 2;
 +    set_bin(d, VOICE_3D, 0, 6, 0);
 +    set_bin(d, VOICE_3D, 2, 7, 0);
-+    mix(d, VOICE_3D, out, 1);
-+    CHECK(close_to(out[31][0], PCM * LEVEL / 4.0f) && close_to(out[31][1], PCM * LEVEL / 4.0f));
++    mix(d, VOICE_3D, out, 12);
++    CHECK(close_to(out[31][0], CROSSTALK_DC * PCM * LEVEL / 4.0f) && close_to(out[31][1], CROSSTALK_DC * PCM * LEVEL / 4.0f));
 +
 +    /* The overload limiter uses one gain for all DSP mixbins (including
 +     * reverb) and leaves below-knee samples bit-identical. */
@@ -32226,13 +33134,13 @@ index 00000000..9d6f2a6d
 +        float bins[NUM_MIXBINS][32] = {{0}};
 +        bins[0][0] = 0.4f; bins[1][0] = -0.2f;
 +        bins[6][1] = 1.6f; bins[7][1] = -0.8f; bins[10][1] = 0.25f;
-+        bins[0][2] = 0.7f; bins[6][2] = 0.7f;  /* sum clips, individual bins don't */
++        bins[0][2] = 0.7f; bins[6][2] = 0.7f;  /* actual delayed sum is protected in GP */
 +        vp_protect_dsp_mix(bins);
 +        CHECK(bins[0][0] == 0.4f && bins[1][0] == -0.2f);
 +        CHECK(bins[6][1] < 1.0f && bins[6][1] > 0.8f);
 +        CHECK(close_to(bins[7][1], -0.5f * bins[6][1]));
 +        CHECK(close_to(bins[10][1], 0.25f * bins[6][1] / 1.6f));
-+        CHECK(bins[0][2] + bins[6][2] < 1.0f && bins[0][2] == bins[6][2]);
++        CHECK(bins[0][2] == 0.7f && bins[6][2] == 0.7f);
 +        CHECK(vp_mix_peak_gain(0.8f) == 1.0f && vp_mix_peak_gain(2.0f) < 0.5f);
 +    }
 +
@@ -32255,21 +33163,22 @@ index 00000000..9d6f2a6d
 +    CHECK(close_to(out[0][0], LEVEL * PCM));
 +
 +    /* A locked voice: unlocked at once returns at once; still locked, the
-+     * wait gives up after VP_LOCK_WAIT_US and the voice is processed. */
++     * wait stops after the shared VP_LOCK_WAIT_US frame budget. */
 +    {
 +        unsigned waits, timeouts;
-+        int64_t begin, took;
++        int64_t begin, took, deadline = 0;
 +        mcpx_apu_vp_lock_stats(&waits, &timeouts);
 +        voice_spin_lock(d, VOICE_2D);
-+        voice_wait_unlocked(d, VOICE_2D);
++        CHECK(voice_wait_unlocked(d, VOICE_2D, &deadline));
 +        voice_spin_unlock(d, VOICE_2D);
 +        mcpx_apu_vp_lock_stats(&waits, &timeouts);
 +        CHECK(waits == 1 && timeouts == 0);
 +        voice_lock(d, VOICE_2D, true);
 +        CHECK(is_voice_locked(d, VOICE_2D));
 +        begin = qemu_clock_get_us(QEMU_CLOCK_REALTIME);
++        deadline = 0;
 +        voice_spin_lock(d, VOICE_2D);
-+        voice_wait_unlocked(d, VOICE_2D);
++        CHECK(!voice_wait_unlocked(d, VOICE_2D, &deadline));
 +        voice_spin_unlock(d, VOICE_2D);
 +        took = qemu_clock_get_us(QEMU_CLOCK_REALTIME) - begin;
 +        mcpx_apu_vp_lock_stats(&waits, &timeouts);
@@ -32368,10 +33277,10 @@ index 00000000..4db17aaf
 +}
 diff --git a/tests/dsp/vp_resampling_test.c b/tests/dsp/vp_resampling_test.c
 new file mode 100644
-index 00000000..6956c96f
+index 00000000..f829e606
 --- /dev/null
 +++ b/tests/dsp/vp_resampling_test.c
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,540 @@
 +/* Exercise the production source reader/resampler against known PCM without
 + * an audio endpoint. In particular, EBO is the inclusive last input sample. */
 +#include "../../src/apu/apu_vp.c"
@@ -32389,7 +33298,7 @@ index 00000000..6956c96f
 +const char *mcpx_apu_phys_class(uint64_t address) { (void)address; return "test"; }
 +int apu_env_on(const char *name) { (void)name; return 0; }
 +ApuIrqStats apu_irq_stats;
-+static uint8_t memory[0x20000];
++static uint8_t memory[0x40000];
 +uint8_t *g_apu_ram_ptr = memory;
 +uint8_t *mcpx_apu_phys(uint64_t address)
 +{
@@ -32429,6 +33338,52 @@ index 00000000..6956c96f
 +    CHECK(samples[0][0] == int16_to_float(132));
 +    CHECK(voice_get_samples(d, TEST_VOICE, samples, 1) == 1);
 +    CHECK(samples[0][0] == int16_to_float(100));
++    mcpx_apu_vp_finalize(d);
++}
++
++static void check_split_pages(MCPXAPUState *d)
++{
++    enum { SECOND_PAGE = PCM_ADDRESS + 0x3000 };
++    float samples[32][2];
++    setup(d, 9, 1);
++    stl_le_phys(NULL, 0xA008, SECOND_PAGE);
++    voice_set_mask(d, TEST_VOICE, NV_PAVS_VOICE_CFG_FMT, NV_PAVS_VOICE_CFG_FMT_STEREO, 1);
++    voice_set_mask(d, TEST_VOICE, NV_PAVS_VOICE_CFG_FMT,
++                   NV_PAVS_VOICE_CFG_FMT_SAMPLES_PER_BLOCK, 1);
++    voice_set_mask(d, TEST_VOICE, NV_PAVS_VOICE_CUR_PSL_START,
++                   NV_PAVS_VOICE_CUR_PSL_START_BA, 4094);
++    /* The right channel begins on a different physical page. */
++    stw_le_phys(NULL, PCM_ADDRESS + 4094, 0x8000);
++    for (unsigned i = 0; i < 17; ++i)
++        stw_le_phys(NULL, SECOND_PAGE + i * 2, (uint16_t)(32767 - i));
++    CHECK(voice_get_samples(d, TEST_VOICE, samples, 32) == 9);
++    CHECK(samples[0][0] == -1.0f && samples[0][1] == int16_to_float(32767));
++    for (unsigned i = 1; i < 9; ++i) {
++        CHECK(samples[i][0] == int16_to_float((int16_t)(32768 - 2 * i)));
++        CHECK(samples[i][1] == int16_to_float((int16_t)(32767 - 2 * i)));
++    }
++    mcpx_apu_vp_finalize(d);
++
++    /* Split a compressed word in a mono ADPCM block. */
++    setup(d, 64, 1);
++    stl_le_phys(NULL, 0xA008, SECOND_PAGE);
++    voice_set_mask(d, TEST_VOICE, NV_PAVS_VOICE_CFG_FMT,
++                   NV_PAVS_VOICE_CFG_FMT_CONTAINER_SIZE, NV_PAVS_VOICE_CFG_FMT_CONTAINER_SIZE_ADPCM);
++    voice_set_mask(d, TEST_VOICE, NV_PAVS_VOICE_CUR_PSL_START,
++                   NV_PAVS_VOICE_CUR_PSL_START_BA, 4096 - 7);
++    uint8_t block[36];
++    int16_t decoded[65];
++    for (unsigned i = 0; i < sizeof(block); ++i) block[i] = (uint8_t)(i * 7);
++    memcpy(memory + PCM_ADDRESS + 4096 - 7, block, 7);
++    memcpy(memory + SECOND_PAGE, block + 7, sizeof(block) - 7);
++    CHECK(adpcm_decode_block(decoded, block, sizeof(block), 1) == 65);
++    for (unsigned half = 0; half < 2; ++half) {
++        CHECK(voice_get_samples(d, TEST_VOICE, samples, 32) == 32);
++        for (unsigned i = 0; i < 32; ++i) {
++            CHECK(samples[i][0] == int16_to_float(decoded[half * 32 + i]));
++            CHECK(samples[i][1] == samples[i][0]);
++        }
++    }
 +    mcpx_apu_vp_finalize(d);
 +}
 +
@@ -32482,6 +33437,117 @@ index 00000000..6956c96f
 +    CHECK(voice_get_samples(d, TEST_VOICE, samples, 1) == -1);
 +    CHECK(voice_get_mask(d, TEST_VOICE, NV_PAVS_VOICE_PAR_STATE, NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE));
 +    CHECK(!d->vp.filters[TEST_VOICE].resample_source_ended);
++    mcpx_apu_vp_finalize(d);
++}
++
++/* Use synthetic Xbox ADPCM blocks with the actual siren/alarm packet sizes
++ * observed in MM3. Zero nibbles at index zero leave each predictor constant,
++ * so every interpolated sample has an independently calculable value. */
++static int16_t adpcm_predictor(unsigned block)
++{
++    return (int16_t)(1000 + block % 2000);
++}
++
++static void adpcm_source(MCPXAPUState *d, unsigned blocks)
++{
++    memset(memory + PCM_ADDRESS, 0, blocks * 36);
++    for (unsigned block = 0; block < blocks; ++block)
++        stw_le_phys(NULL, PCM_ADDRESS + block * 36, (uint16_t)adpcm_predictor(block));
++    for (unsigned offset = 0; offset < blocks * 36; offset += 4096)
++        stl_le_phys(NULL, d->regs[NV_PAPU_VPSGEADDR] + (offset / 4096) * 8,
++                    PCM_ADDRESS + offset);
++    voice_set_mask(d, TEST_VOICE, NV_PAVS_VOICE_CFG_FMT,
++                   NV_PAVS_VOICE_CFG_FMT_CONTAINER_SIZE, NV_PAVS_VOICE_CFG_FMT_CONTAINER_SIZE_ADPCM);
++    voice_set_mask(d, TEST_VOICE, NV_PAVS_VOICE_CFG_FMT,
++                   NV_PAVS_VOICE_CFG_FMT_SAMPLE_SIZE, NV_PAVS_VOICE_CFG_FMT_SAMPLE_SIZE_S24);
++}
++
++static void check_adpcm_output(float samples[][2], unsigned count, unsigned frames,
++                               double *position, float rate)
++{
++    for (unsigned n = 0; n < count; ++n) {
++        unsigned index = (unsigned)*position % frames;
++        unsigned next = (index + 1) % frames;
++        float a = int16_to_float(adpcm_predictor(index / 64));
++        float b = int16_to_float(adpcm_predictor(next / 64));
++        float expected = a + (b - a) * (float)(*position - floor(*position));
++        CHECK(fabsf(samples[n][0] - expected) < .000001f);
++        CHECK(samples[n][0] == samples[n][1]);
++        *position += 1.0 / rate;
++    }
++}
++
++static void check_adpcm_siren(MCPXAPUState *d, unsigned blocks)
++{
++    unsigned frames = blocks * 64;
++    setup(d, 1, 1);
++    voice_set_mask(d, TEST_VOICE, NV_PAVS_VOICE_PAR_NEXT,
++                   NV_PAVS_VOICE_PAR_NEXT_EBO, frames - 1);
++    adpcm_source(d, blocks);
++    double position = 0;
++    const float rates[] = { 48000.0f / 44100.0f, 1.25f, .9f };
++    /* The shorter and longer police sirens loop repeatedly at changing
++     * Doppler pitches, including block/SGE and interpolation boundaries. */
++    for (unsigned frame = 0; position < 3.0 * frames; ++frame) {
++        float samples[32][2];
++        float rate = rates[(frame / 100) % 3];
++        CHECK(voice_resample(d, TEST_VOICE, samples, 32, rate) == 32);
++        check_adpcm_output(samples, 32, frames, &position, rate);
++        CHECK(voice_get_mask(d, TEST_VOICE, NV_PAVS_VOICE_PAR_STATE,
++                             NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE));
++    }
++    mcpx_apu_vp_finalize(d);
++}
++
++static void check_adpcm_alarm_stream(MCPXAPUState *d, unsigned blocks)
++{
++    unsigned frames = blocks * 64;
++    setup(d, frames, 0);
++    adpcm_source(d, blocks);
++    d->regs[NV_PAPU_FECV] = TEST_VOICE;
++    d->regs[NV_PAPU_VPSSLADDR] = 0xB000;
++    voice_set_mask(d, TEST_VOICE, NV_PAVS_VOICE_CFG_FMT, NV_PAVS_VOICE_CFG_FMT_DATA_TYPE, 1);
++    voice_set_mask(d, TEST_VOICE, NV_PAVS_VOICE_CFG_FMT, NV_PAVS_VOICE_CFG_FMT_PERSIST, 1);
++    unsigned methods[] = { NV1BA0_PIO_SET_VOICE_SSL_A, NV1BA0_PIO_SET_VOICE_SSL_B };
++    uint8_t *notifiers[2];
++    for (unsigned i = 0; i < 2; ++i) {
++        stl_le_phys(NULL, 0xB000 + i * 8, PCM_ADDRESS);
++        stl_le_phys(NULL, 0xB004 + i * 8, frames | (2u << 16));
++        notifiers[i] = memory + 16 * (MCPX_HW_NOTIFIER_BASE_OFFSET +
++            TEST_VOICE * MCPX_HW_NOTIFIER_COUNT + MCPX_HW_NOTIFIER_SSLA_DONE + i) + 15;
++        *notifiers[i] = NV1BA0_NOTIFICATION_STATUS_IN_PROGRESS;
++        fe_method(d, methods[i], (i << 8) | 1);
++    }
++    double position = 0;
++    float rate = 48000.0f / 44100.0f;
++    unsigned completed = 0;
++    bool underrun = false;
++    while (completed < 12) {
++        float samples[32][2];
++        int count = voice_resample(d, TEST_VOICE, samples, 32, rate);
++        CHECK(voice_get_mask(d, TEST_VOICE, NV_PAVS_VOICE_PAR_STATE,
++                             NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE));
++        CHECK(!d->vp.filters[TEST_VOICE].resample_source_ended);
++        if (count > 0) check_adpcm_output(samples, (unsigned)count, frames, &position, rate);
++        else {
++            /* At the first complete A/B pair, temporarily withhold A's
++             * replacement packet. Resuming must continue the alarm loop. */
++            CHECK(completed == 2 && !underrun);
++            underrun = true;
++            *notifiers[0] = NV1BA0_NOTIFICATION_STATUS_IN_PROGRESS;
++            fe_method(d, methods[0], 1);
++        }
++        for (unsigned i = 0; i < 2; ++i) {
++            if (*notifiers[i] != NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS) continue;
++            if (!d->vp.ssl[TEST_VOICE].count[i]) continue; /* no submitted packet */
++            CHECK(i == (completed & 1));
++            completed++;
++            *notifiers[i] = NV1BA0_NOTIFICATION_STATUS_IN_PROGRESS;
++            fe_method(d, methods[i], (i << 8) | (completed != 1));
++        }
++        CHECK(position < 13.0 * frames);
++    }
++    CHECK(underrun && position > 10.0 * frames);
 +    mcpx_apu_vp_finalize(d);
 +}
 +
@@ -32556,12 +33622,189 @@ index 00000000..6956c96f
 +    mcpx_apu_vp_finalize(d);
 +}
 +
++static void check_seek(MCPXAPUState *d)
++{
++    float samples[32][2];
++    setup(d, 1000, 1);
++    CHECK(voice_resample(d, TEST_VOICE, samples, 5, 2) == 5);
++    CHECK(d->vp.filters[TEST_VOICE].resample_read < d->vp.filters[TEST_VOICE].resample_count);
++    d->regs[NV_PAPU_FECV] = TEST_VOICE;
++    /* The game's DirectSound buffer update (0027E850) sets base, loop/end
++     * and the current byte offset while holding its voice lock. An active
++     * seek must start the requested sample, not the prefetched old block. */
++    fe_method(d, NV1BA0_PIO_VOICE_LOCK, 1);
++    fe_method(d, NV1BA0_PIO_SET_VOICE_CFG_BUF_LBO, 200);
++    fe_method(d, NV1BA0_PIO_SET_VOICE_CFG_BUF_EBO, 203);
++    fe_method(d, NV1BA0_PIO_SET_VOICE_BUF_CBO, 202);
++    fe_method(d, NV1BA0_PIO_VOICE_LOCK, 0);
++    CHECK(voice_resample(d, TEST_VOICE, samples, 8, 1) == 8);
++    for (unsigned n = 0; n < 8; ++n) {
++        float expected = int16_to_float((int16_t)(300 + (n + 2) % 4));
++        CHECK(samples[n][0] == expected && samples[n][1] == expected);
++    }
++
++    /* A reprogrammed one-shot can still have a final source tail buffered.
++     * The next buffer must not be stopped by the former end-of-source. */
++    setup(d, 4, 0);
++    CHECK(voice_resample(d, TEST_VOICE, samples, 2, 1) == 2);
++    CHECK(d->vp.filters[TEST_VOICE].resample_source_ended);
++    d->regs[NV_PAPU_FECV] = TEST_VOICE;
++    fe_method(d, NV1BA0_PIO_SET_VOICE_CFG_BUF_EBO, 15);
++    for (unsigned i = 0; i < 16; ++i)
++        stw_le_phys(NULL, PCM_ADDRESS + i * 2, (uint16_t)(400 + i));
++    fe_method(d, NV1BA0_PIO_SET_VOICE_BUF_CBO, 8);
++    CHECK(voice_get_mask(d, TEST_VOICE, NV_PAVS_VOICE_PAR_STATE,
++                         NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE));
++    CHECK(voice_resample(d, TEST_VOICE, samples, 8, 1) == 8);
++    for (unsigned n = 0; n < 8; ++n)
++        CHECK(samples[n][0] == int16_to_float((int16_t)(408 + n)));
++    mcpx_apu_vp_finalize(d);
++}
++
++static void check_locked_voice(MCPXAPUState *d)
++{
++    float bins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME] = {{0}};
++    uint64_t reported[MCPX_HW_MAX_VOICES / 64] = {0};
++    setup(d, 1000, 1);
++    for (unsigned list = 0; list < sizeof(voice_list_regs) / sizeof(voice_list_regs[0]); ++list)
++        d->regs[voice_list_regs[list].top] = 0xFFFF;
++    d->regs[voice_list_regs[0].top] = TEST_VOICE;
++    voice_set_mask(d, TEST_VOICE, NV_PAVS_VOICE_TAR_PITCH_LINK,
++                   NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE, 0xFFFF);
++
++    /* Model a DirectSound transaction that outlives the VP's wait budget.
++     * Playback and the cursor must wait until the transaction is complete. */
++    voice_lock(d, TEST_VOICE, true);
++    mcpx_apu_vp_frame(d, bins);
++    CHECK(voice_get_mask(d, TEST_VOICE, NV_PAVS_VOICE_PAR_OFFSET,
++                         NV_PAVS_VOICE_PAR_OFFSET_CBO) == 0);
++    CHECK(d->vp.filters[TEST_VOICE].resample_count == 0);
++    for (unsigned n = 0; n < NUM_SAMPLES_PER_FRAME; ++n)
++        CHECK(bins[0][n] == 0);
++    voice_set_mask(d, TEST_VOICE, NV_PAVS_VOICE_PAR_STATE,
++                   NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE, 0);
++    CHECK(vp_next_idle(d, reported) == -1); /* temporary inactive state, not completion */
++    voice_set_mask(d, TEST_VOICE, NV_PAVS_VOICE_PAR_STATE,
++                   NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE, 1);
++    voice_lock(d, TEST_VOICE, false);
++
++    mcpx_apu_vp_frame(d, bins);
++    for (unsigned n = 0; n < NUM_SAMPLES_PER_FRAME; ++n)
++        CHECK(fabsf(bins[0][n] - 8 * int16_to_float((int16_t)(100 + n))) < 0.000001f);
++    voice_set_mask(d, TEST_VOICE, NV_PAVS_VOICE_PAR_STATE,
++                   NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE, 0);
++    CHECK(vp_next_idle(d, reported) == TEST_VOICE); /* genuine, unlocked completion */
++    mcpx_apu_vp_finalize(d);
++}
++
++typedef struct VoiceMethodTask {
++    MCPXAPUState *device;
++    uint32_t method, argument;
++    HANDLE started;
++} VoiceMethodTask;
++
++static DWORD WINAPI run_voice_method(void *opaque)
++{
++    VoiceMethodTask *task = opaque;
++    CHECK(SetEvent(task->started));
++    fe_method(task->device, task->method, task->argument);
++    return 0;
++}
++
++static void check_serialized_voice_methods(MCPXAPUState *d)
++{
++    setup(d, 1000, 1);
++    d->regs[NV_PAPU_FECV] = TEST_VOICE;
++    VoiceMethodTask task = { d, 0, 0, CreateEventA(NULL, FALSE, FALSE, NULL) };
++    CHECK(task.started);
++    const uint32_t commands[][2] = {
++        { NV1BA0_PIO_SET_VOICE_BUF_CBO, 50 },
++        { NV1BA0_PIO_VOICE_PAUSE, TEST_VOICE | NV1BA0_PIO_VOICE_PAUSE_ACTION },
++        { NV1BA0_PIO_SET_VOICE_SSL_A, 0x1003 },
++        { NV1BA0_PIO_SET_VOICE_SSL_B, 0x2004 },
++        { NV1BA0_PIO_VOICE_OFF, TEST_VOICE },
++    };
++    for (unsigned i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {
++        task.method = commands[i][0];
++        task.argument = commands[i][1];
++        voice_spin_lock(d, TEST_VOICE);
++        HANDLE worker = CreateThread(NULL, 0, run_voice_method, &task, 0, NULL);
++        CHECK(worker);
++        CHECK(WaitForSingleObject(task.started, 2000) == WAIT_OBJECT_0);
++        /* This represents a voice frame holding the spin while the front
++         * end attempts to mutate its cursor, state word or SSL pair. */
++        CHECK(WaitForSingleObject(worker, 50) == WAIT_TIMEOUT);
++        voice_spin_unlock(d, TEST_VOICE);
++        CHECK(WaitForSingleObject(worker, 2000) == WAIT_OBJECT_0);
++        CloseHandle(worker);
++    }
++    CHECK(voice_get_mask(d, TEST_VOICE, NV_PAVS_VOICE_PAR_OFFSET,
++                         NV_PAVS_VOICE_PAR_OFFSET_CBO) == 50);
++    CHECK(voice_get_mask(d, TEST_VOICE, NV_PAVS_VOICE_PAR_STATE,
++                         NV_PAVS_VOICE_PAR_STATE_PAUSED));
++    CHECK(!voice_get_mask(d, TEST_VOICE, NV_PAVS_VOICE_PAR_STATE,
++                          NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE));
++    CHECK(d->vp.ssl[TEST_VOICE].base[0] == 0x10 && d->vp.ssl[TEST_VOICE].count[0] == 3);
++    CHECK(d->vp.ssl[TEST_VOICE].base[1] == 0x20 && d->vp.ssl[TEST_VOICE].count[1] == 4);
++    CloseHandle(task.started);
++    mcpx_apu_vp_finalize(d);
++}
++
++static void check_skipped_multipass(MCPXAPUState *d)
++{
++    /* Multiple positional groups use the same internal bin. A linked
++     * destination with CLEAR_MIX owns the preceding group's samples, even
++     * if temporarily silent: the next destination must not receive them. */
++    enum { NEXT_VOICE = TEST_VOICE + 1, INPUT_BIN = 31 };
++    setup(d, 1000, 1);
++    for (unsigned list = 0; list < sizeof(voice_list_regs) / sizeof(voice_list_regs[0]); ++list)
++        d->regs[voice_list_regs[list].top] = 0xFFFF;
++    d->regs[voice_list_regs[0].top] = TEST_VOICE;
++    voice_set_mask(d, TEST_VOICE, NV_PAVS_VOICE_TAR_PITCH_LINK,
++                   NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE, NEXT_VOICE);
++    voice_set_mask(d, NEXT_VOICE, NV_PAVS_VOICE_TAR_PITCH_LINK,
++                   NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE, 0xFFFF);
++    for (unsigned v = TEST_VOICE; v <= NEXT_VOICE; ++v) {
++        voice_set_mask(d, v, NV_PAVS_VOICE_CFG_FMT, NV_PAVS_VOICE_CFG_FMT_MULTIPASS, 1);
++        voice_set_mask(d, v, NV_PAVS_VOICE_CFG_FMT, NV_PAVS_VOICE_CFG_FMT_MULTIPASS_BIN, INPUT_BIN);
++        voice_set_mask(d, v, NV_PAVS_VOICE_CFG_FMT, NV_PAVS_VOICE_CFG_FMT_CLEAR_MIX, 1);
++        voice_set_mask(d, v, NV_PAVS_VOICE_PAR_STATE, NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE, 1);
++    }
++    for (unsigned mode = 0; mode < 4; ++mode) {
++        float bins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME] = {{0}};
++        for (unsigned n = 0; n < NUM_SAMPLES_PER_FRAME; ++n)
++            bins[INPUT_BIN][n] = .01f;
++        /* Pause, idle and locked destinations discard their own input.
++         * A paused destination without CLEAR_MIX can intentionally pass
++         * its input to another consumer. */
++        voice_set_mask(d, TEST_VOICE, NV_PAVS_VOICE_PAR_STATE,
++                       NV_PAVS_VOICE_PAR_STATE_PAUSED, mode == 0 || mode == 3);
++        voice_set_mask(d, TEST_VOICE, NV_PAVS_VOICE_PAR_STATE,
++                       NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE, mode != 1);
++        voice_set_mask(d, TEST_VOICE, NV_PAVS_VOICE_CFG_FMT,
++                       NV_PAVS_VOICE_CFG_FMT_CLEAR_MIX, mode != 3);
++        voice_lock(d, TEST_VOICE, mode == 2);
++        mcpx_apu_vp_frame(d, bins);
++        for (unsigned n = 0; n < NUM_SAMPLES_PER_FRAME; ++n) {
++            CHECK(bins[INPUT_BIN][n] == 0);
++            CHECK(fabsf(bins[0][n] - (mode == 3 ? .08f : 0.0f)) < .000001f);
++        }
++    }
++    voice_lock(d, TEST_VOICE, false);
++    mcpx_apu_vp_finalize(d);
++}
++
 +int main(void)
 +{
 +    MCPXAPUState *d = calloc(1, sizeof(*d));
 +    CHECK(d);
 +    check_inclusive_end(d);
++    check_split_pages(d);
 +    check_stream_boundary(d);
++    check_adpcm_siren(d, 233);  /* Siren3: 8,388 bytes, 14,912 samples */
++    check_adpcm_siren(d, 3279); /* Siren2: 118,044 bytes, 209,856 samples */
++    check_adpcm_alarm_stream(d, 133); /* Ambient alarm 2: 8,512 samples */
++    check_adpcm_alarm_stream(d, 116); /* Ambient alarm 4: 7,424 samples */
 +    const double steps[] = {1, 44100.0 / 48000, 22050.0 / 48000, 2, 4};
 +    for (unsigned i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i) check_rate(d, steps[i]);
 +    const unsigned counts[] = {1, 2, 31, 32, 33, 63, 64, 65};
@@ -32570,8 +33813,12 @@ index 00000000..6956c96f
 +        for (unsigned r = 0; r < sizeof(rates) / sizeof(rates[0]); ++r) check_tail(d, counts[i], rates[r]);
 +    check_mixed_tail(d, 1); check_mixed_tail(d, 31); check_mixed_tail(d, 32); check_mixed_tail(d, 33);
 +    check_restart(d);
++    check_seek(d);
++    check_locked_voice(d);
++    check_serialized_voice_methods(d);
++    check_skipped_multipass(d);
 +    free(d);
-+    puts("PASS: inclusive loop endpoint, 96,000 output samples/rate, one-shot durations and complete mixed tails");
++    puts("PASS: PCM and ADPCM loop endpoints, siren pitch changes, alarm packet refill/underrun, one-shot tails, seeks, locked voices and muted multipass groups");
 +    return 0;
 +}
 diff --git a/tests/dsp/vp_sge_test.c b/tests/dsp/vp_sge_test.c
@@ -49893,7 +51140,7 @@ index 00000000..dd5dbfd7
 +    return 0;
 +}
 diff --git a/tools/dsp_recomp/dsp_recomp_gen.c b/tools/dsp_recomp/dsp_recomp_gen.c
-index 6abbac95..5f4f27cc 100644
+index 6abbac95..4598c203 100644
 --- a/tools/dsp_recomp/dsp_recomp_gen.c
 +++ b/tools/dsp_recomp/dsp_recomp_gen.c
 @@ -2,11 +2,18 @@
@@ -49942,7 +51189,7 @@ index 6abbac95..5f4f27cc 100644
          out(o, "dispatch:\n    switch (dsp->pc) {\n");
          for (uint32_t a = c * CHUNK; a < (c + 1) * CHUNK; a++)
              if (compiled[a]) out(o, "    case 0x%03X: goto L_%03X;\n", a, a);
-@@ -170,6 +179,862 @@ static void emit_program(Out *o, const char *name, const uint32_t *pram, bool pr
+@@ -170,6 +179,872 @@ static void emit_program(Out *o, const char *name, const uint32_t *pram, bool pr
          out(o, "}\n\n");
      }
  
@@ -50310,6 +51557,16 @@ index 6abbac95..5f4f27cc 100644
 +                if (!write_text(o, reg, u)) return false;
 +            } else {
 +                if (!source_text(o, reg, u)) return false;
++                /* MM3's two adjacent output moves need the untruncated
++                 * stereo accumulator pair, including in compiled blocks.
++                 * The runtime verifies the actual guest program and route. */
++                if ((a == 0xf91 && w == 0x565e00) || (a == 0xf92 && w == 0x575f00)) {
++                    out(o, "#ifdef XBOXRECOMP_APU_MIX_HEADROOM\n"
++                           "        t = dsp_mm3_mixout(dsp, 0x%03X, ad, g0A, g0C, g0B, g0D, g39, t);\n"
++                           "#endif\n", a);
++                    use_r(u, DSP_REG_A2); use_r(u, DSP_REG_A1);
++                    use_r(u, DSP_REG_B2); use_r(u, DSP_REG_B1);
++                }
 +                alu_text(o, &op, u);
 +                out(o, "        dsp_write_xy(dsp, %u, ad, t);\n", space);
 +            }
@@ -50805,7 +52062,7 @@ index 6abbac95..5f4f27cc 100644
      out(o, "static int %s(dsp_core_t* dsp, int budget, const uint32_t* dma_control, uint32_t dma_running)\n{\n", name);
      out(o, "    int used = 0;\n    for (;;) {\n        int before = used;\n        switch (dsp->pc / %d) {\n", CHUNK);
      for (uint32_t c = 0; c < DSP_PRAM_SIZE / CHUNK; c++)
-@@ -177,6 +1042,19 @@ static void emit_program(Out *o, const char *name, const uint32_t *pram, bool pr
+@@ -177,6 +1052,19 @@ static void emit_program(Out *o, const char *name, const uint32_t *pram, bool pr
      out(o, "        default: break;\n        }\n");
      out(o, "        if (used == before || DSP_RECOMP_STOPPED) return used;\n    }\n}\n\n");
  }
@@ -50825,7 +52082,7 @@ index 6abbac95..5f4f27cc 100644
  static bool read_program(const char *dir, const char *file, uint32_t *pram)
  {
      char path[1024];
-@@ -207,8 +1085,32 @@ int main(int argc, char **argv)
+@@ -207,8 +1095,32 @@ int main(int argc, char **argv)
      Out o = {0};
      out(&o, "/* Generated by dsp_recomp_gen from %s (gp %s, ep %s). Do not edit. */\n\n",
          argv[4], have_gp ? "recompiled" : "absent", have_ep ? "recompiled" : "absent");
