@@ -98,6 +98,9 @@ if(NOT WIN32)
     # runtime's own POSIX Win32 layer (src/compat/posix/windows.h).
     include_directories(BEFORE ${CMAKE_CURRENT_SOURCE_DIR}/src/compat/posix)
 endif()
+# Always build the SDL3 the toolkit pins (and patches). An installed SDL3 would be
+# found inside the toolkit's directory scope, where this project can't see it.
+set(CMAKE_DISABLE_FIND_PACKAGE_SDL3 ON)
 add_subdirectory(${XBOXRECOMP_DIR} ${CMAKE_BINARY_DIR}/xboxrecomp)
 # The fast monitor now uses the title's speaker gains and headroom directly.
 # Preserve extra headroom in MM3's fixed-point DSP mix when voices overload it.
