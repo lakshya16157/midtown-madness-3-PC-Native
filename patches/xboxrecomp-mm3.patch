@@ -19,7 +19,7 @@ index 552d7b27..10e69dd7 100644
  add_subdirectory(src/video)
  
 diff --git a/cmake/Nv2aSdlgpu.cmake b/cmake/Nv2aSdlgpu.cmake
-index f16b2e65..c6f83dbc 100644
+index f16b2e65..e4a2d0cb 100644
 --- a/cmake/Nv2aSdlgpu.cmake
 +++ b/cmake/Nv2aSdlgpu.cmake
 @@ -83,6 +83,30 @@ function(xbr_sdlgpu_shaders gen out)
@@ -53,6 +53,21 @@ index f16b2e65..c6f83dbc 100644
      set(${out} ${_shader_headers} PARENT_SCOPE)
  endfunction()
  
+@@ -98,5 +122,13 @@ function(xbr_nv2a_sdlgpu_target target)
+     target_include_directories(${target} PRIVATE ${_gen}
+         ${_xbr_sdlgpu_root}/src ${_xbr_sdlgpu_root}/src/video)
+     target_link_libraries(${target} PRIVATE SDL3::SDL3)
+-    target_compile_definitions(${target} PRIVATE XBOXRECOMP_SDL3=1)
++    if(NOT WIN32)
++        if(NOT TARGET platform)          # a test on its own: Interlocked*, the clocks
++            add_subdirectory(${_xbr_sdlgpu_root}/src/platform ${CMAKE_CURRENT_BINARY_DIR}/platform)
++        endif()
++        target_link_libraries(${target} PRIVATE platform m)
++    endif()
++    target_compile_definitions(${target} PRIVATE XBOXRECOMP_SDL3=1
++        # A test draws on one thread and leaves the player's pipeline list alone.
++        XBOXRECOMP_SDLGPU_ASYNC_DEFAULT="0")
+ endfunction()
 diff --git a/include/nv2a_host_commands.h b/include/nv2a_host_commands.h
 new file mode 100644
 index 00000000..131b8925
@@ -2148,7 +2163,7 @@ index 00000000..bfbf5094
 +}
 diff --git a/src/apu/apu_fe_decode.h b/src/apu/apu_fe_decode.h
 new file mode 100644
-index 00000000..093aa4a5
+index 00000000..73446467
 --- /dev/null
 +++ b/src/apu/apu_fe_decode.h
 @@ -0,0 +1,72 @@
@@ -2156,7 +2171,7 @@ index 00000000..093aa4a5
 +
 +#include <stdbool.h>
 +#include <stdint.h>
-+#include <windows.h>
++#include "../platform/xbox_winnt.h"
 +#include "apu_regs.h"
 +
 +/* Serializes decoder metadata and its trap-mode publication only. Method
@@ -9210,7 +9225,7 @@ index 29b490b6..c724f742 100644
  
  /* ============================================================================
 diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
-index bfc1af3b..4b462baf 100644
+index bfc1af3b..48006475 100644
 --- a/src/kernel/kernel_bridge.c
 +++ b/src/kernel/kernel_bridge.c
 @@ -30,6 +30,8 @@
@@ -10046,7 +10061,7 @@ index bfc1af3b..4b462baf 100644
  }
  
  /* --- NtQueueApcThread (ordinal 206, 5 args = 20 bytes) --- */
-@@ -10437,14 +10813,26 @@ static void bridge_ObMakeTemporaryObject(void)
+@@ -10437,14 +10813,27 @@ static void bridge_ObMakeTemporaryObject(void)
      g_eax = 0;
  }
  
@@ -10069,7 +10084,8 @@ index bfc1af3b..4b462baf 100644
 +    HANDLE h = handle_ptr && type == XBOX_KERNEL_DATA_BASE + KDATA_EVENT_OBJ_TYPE ? bridge_named_event_open(name) : NULL;
 +    static unsigned reports;
 +    if (handle_ptr) BRIDGE_MEM32(handle_ptr) = 0;
-+    if (h) bridge_write_handle(handle_ptr, h);
++    /* A duplicate: its own token, or closing it would close the creator's too. */
++    if (h) BRIDGE_MEM32(handle_ptr) = bridge_handle_token_ex(h, 1);
 +    if (reports < 8) {
 +        ++reports;
 +        fprintf(stderr, "  [BRIDGE] ObOpenObjectByName \"%s\" (type 0x%08X): %s\n", name ? name : "",
@@ -10136,7 +10152,7 @@ index ad51f9c5..22415bec 100644
      for (i = 0; i + 8 <= OutputLength; i += 8) {
 diff --git a/src/kernel/kernel_delay.h b/src/kernel/kernel_delay.h
 new file mode 100644
-index 00000000..162d4a3b
+index 00000000..b1cec623
 --- /dev/null
 +++ b/src/kernel/kernel_delay.h
 @@ -0,0 +1,152 @@
@@ -10157,7 +10173,7 @@ index 00000000..162d4a3b
 +#ifndef KERNEL_DELAY_H
 +#define KERNEL_DELAY_H
 +
-+#include <windows.h>
++#include "../platform/xbox_winnt.h"
 +#include <stdio.h>
 +#include <stdlib.h>
 +
@@ -13181,10 +13197,18 @@ index 408a10e5..c85c517b 100644
  void nv2a_vsh_set_constant(uint32_t index, const float v[4]);
  const float *nv2a_vsh_constant(uint32_t index);   /* for traces */
 diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
-index b4a1fe00..1de30f18 100644
+index b4a1fe00..50e692fd 100644
 --- a/src/kernel/xbox_memory_layout.c
 +++ b/src/kernel/xbox_memory_layout.c
-@@ -23,6 +23,7 @@
+@@ -16,6 +16,7 @@
+ #define _GNU_SOURCE   /* glibc declares dladdr/Dl_info (RECOMP_WATCH) only under it */
+ #endif
+ #include "xbox_memory_layout.h"
++#include "../platform/recomp_exit_hook.h"
+ #include "kernel.h"
+ #include "guest_vmem.h"
+ #include "nv2a_notify_wait.h"
+@@ -23,6 +24,7 @@
  #include "nv2a_flip_hold.h"
  #include "apu/apu_wav.h"
  #include "recomp_icall_feedback.h"
@@ -13192,7 +13216,7 @@ index b4a1fe00..1de30f18 100644
  #include <stdio.h>
  #include <stdlib.h>
  #include <string.h>
-@@ -31,6 +32,11 @@ void nv2a_d3d_prof_add(int slot, long long ticks, unsigned verts);
+@@ -31,6 +33,11 @@ void nv2a_d3d_prof_add(int slot, long long ticks, unsigned verts);
  #include <setjmp.h>
  #if !defined(_WIN32)
  #include <unistd.h>   /* _exit */
@@ -13204,7 +13228,7 @@ index b4a1fe00..1de30f18 100644
  #endif
  
  /* XBE header field offsets (per xboxdevwiki.net/Xbe) */
-@@ -293,8 +299,20 @@ int xbox_GuestRead(uint32_t va, void *out, size_t size)
+@@ -293,8 +300,20 @@ int xbox_GuestRead(uint32_t va, void *out, size_t size)
      return ReadProcessMemory(GetCurrentProcess(), (const void *)host, out, size, &copied)
             && copied == size;
  #else
@@ -13227,7 +13251,7 @@ index b4a1fe00..1de30f18 100644
  #endif
  }
  
-@@ -304,13 +322,22 @@ int xbox_GuestRangeInWindow(uint32_t va, uint32_t bytes)
+@@ -304,13 +323,22 @@ int xbox_GuestRangeInWindow(uint32_t va, uint32_t bytes)
  }
  
  #ifdef _WIN32
@@ -13257,7 +13281,7 @@ index b4a1fe00..1de30f18 100644
  #endif
  
  int xbox_GuestMapped(uint32_t va, uint32_t bytes)
-@@ -323,32 +350,51 @@ int xbox_GuestMapped(uint32_t va, uint32_t bytes)
+@@ -323,32 +351,51 @@ int xbox_GuestMapped(uint32_t va, uint32_t bytes)
      {
          MEMORY_BASIC_INFORMATION info;
          ULONGLONG now = GetTickCount64();
@@ -13329,7 +13353,7 @@ index b4a1fe00..1de30f18 100644
      }
  #endif
  }
-@@ -426,9 +472,30 @@ static size_t xbox_TiledApertureSize(void)
+@@ -426,9 +473,30 @@ static size_t xbox_TiledApertureSize(void)
  }
  
  static HANDLE g_nv2a_ack_thread = NULL;
@@ -13360,7 +13384,7 @@ index b4a1fe00..1de30f18 100644
  /*
   * NV2A busy-bit acknowledgement.
   *
-@@ -573,6 +640,7 @@ void xbox_Nv2aDmaPublish(uint32_t put_va, uint32_t value)
+@@ -573,6 +641,7 @@ void xbox_Nv2aDmaPublish(uint32_t put_va, uint32_t value)
       * and busy state must already describe it when the guest checks them. */
      *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT) = value;
      ReleaseSRWLockExclusive(&g_nv2a_dma_lock);
@@ -13368,7 +13392,7 @@ index b4a1fe00..1de30f18 100644
  }
  
  /*
-@@ -1169,8 +1237,37 @@ void xbox_Nv2aNop(uint32_t param)
+@@ -1169,8 +1238,37 @@ void xbox_Nv2aNop(uint32_t param)
      if (param && param == g_notify_param) ++s_notify_executed;
  }
  
@@ -13406,7 +13430,7 @@ index b4a1fe00..1de30f18 100644
      volatile uint32_t *put, *get;
      uint32_t dev;
      LONG notified = g_notify_count;
-@@ -1184,8 +1281,11 @@ int xbox_Nv2aNotifyWait(uint32_t object_va)
+@@ -1184,8 +1282,11 @@ int xbox_Nv2aNotifyWait(uint32_t object_va)
      get = (volatile uint32_t *)((char *)g_nv2a_memory + NV2A_USER_DMA_GET);
      /* The completed NOP sequence is published after its consumed GET;
       * GET reaching PUT also covers a slot passed before it was patched. */
@@ -13418,7 +13442,7 @@ index b4a1fe00..1de30f18 100644
      return 1;
  }
  
-@@ -1197,9 +1297,12 @@ void xbox_Nv2aFenceWait(uint32_t fence_va, uint32_t submitted,
+@@ -1197,9 +1298,12 @@ void xbox_Nv2aFenceWait(uint32_t fence_va, uint32_t submitted,
       * This helper changes host waiting only; the generated loop always makes
       * its original final read and branch after this returns. */
      if (!g_nv2a_ack_thread || !fence_readable(fence_va, 4)) return;
@@ -13431,7 +13455,7 @@ index b4a1fe00..1de30f18 100644
  }
  
  static int nv2a_dma_pending(volatile uint32_t *regs)
-@@ -1215,6 +1318,8 @@ void xbox_Nv2aDmaWait(uint32_t pfifo_base_va)
+@@ -1215,6 +1319,8 @@ void xbox_Nv2aDmaWait(uint32_t pfifo_base_va)
      unsigned spins = 0;
      if (!regs || !g_nv2a_dma_sync || !g_nv2a_ack_thread ||
          pfifo_base_va != XBOX_NV2A_BASE) return;
@@ -13440,7 +13464,7 @@ index b4a1fe00..1de30f18 100644
      while (nv2a_dma_pending(regs) &&
             !InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
  #ifdef _WIN32
-@@ -1230,6 +1335,32 @@ void xbox_Nv2aDmaWait(uint32_t pfifo_base_va)
+@@ -1230,6 +1336,32 @@ void xbox_Nv2aDmaWait(uint32_t pfifo_base_va)
              InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) break;
          xbox_nv2a_wake_wait(&g_nv2a_wake, observed);
      }
@@ -13473,7 +13497,7 @@ index b4a1fe00..1de30f18 100644
  }
  
  static int s_nv2a_trace = 0;
-@@ -1405,11 +1536,30 @@ static void nv2a_publish_consumed(volatile uint32_t *regs, uint32_t get,
+@@ -1405,11 +1537,30 @@ static void nv2a_publish_consumed(volatile uint32_t *regs, uint32_t get,
      xbox_nv2a_wake_publish(&g_nv2a_wake);
  }
  
@@ -13505,7 +13529,7 @@ index b4a1fe00..1de30f18 100644
          return;
      if (s_get_held) {
          s_get_held = 0;
-@@ -1457,6 +1607,7 @@ static int64_t nv2a_ack_hitch_checkpoint(int64_t frequency, int64_t begin,
+@@ -1457,6 +1608,7 @@ static int64_t nv2a_ack_hitch_checkpoint(int64_t frequency, int64_t begin,
  static void nv2a_ack_busy_bits(int flip_held)
  {
      volatile uint32_t *regs = (volatile uint32_t *)g_nv2a_memory;
@@ -13513,7 +13537,7 @@ index b4a1fe00..1de30f18 100644
  
      if (!regs)
          return;
-@@ -1480,9 +1631,14 @@ static void nv2a_ack_busy_bits(int flip_held)
+@@ -1480,9 +1632,14 @@ static void nv2a_ack_busy_bits(int flip_held)
          }
          /* Interlocked: the vblank-ack thread and the guest change other
           * bits of the same word meanwhile. */
@@ -13529,7 +13553,7 @@ index b4a1fe00..1de30f18 100644
  }
  
  void xbox_Nv2aAckBusyBits(void)
-@@ -1500,16 +1656,139 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
+@@ -1500,16 +1657,139 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
      return (volatile uint32_t *)((char *)g_nv2a_memory + offset);
  }
  
@@ -13669,7 +13693,7 @@ index b4a1fe00..1de30f18 100644
          int64_t trace_begin = nv2a_ack_hitch_checkpoint(trace_frequency.QuadPart,
                                                         0, NULL, 0);
          /* A flip held for its vblank (nv2a_flip_hold.h, RECOMP_FLIP_PACING):
-@@ -1577,6 +1856,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1577,6 +1857,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
              if (!flip_held
                      && (put != last_put || (now_ms - last_put_ms) > 2000)) {
                  int consumed = 1;
@@ -13677,7 +13701,7 @@ index b4a1fe00..1de30f18 100644
                  /* Survey the segment the title just submitted, once. */
                  {
                      extern void nv2a_pb_resync(uint32_t);
-@@ -1635,7 +1915,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1635,7 +1916,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                      QueryPerformanceCounter(&t1);
                      if (nv2a_d3d_prof_enabled())
                          nv2a_d3d_prof_add(7, t1.QuadPart - t0.QuadPart, 0);
@@ -13686,7 +13710,7 @@ index b4a1fe00..1de30f18 100644
                          fprintf(stderr, " [NV2A] pushbuffer wrapped (0x%08X -> 0x%08X)\n",
                                  last_put, put);
                  }
-@@ -1665,7 +1945,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1665,7 +1946,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                  s_scan_incomplete = !consumed;
                  if (!consumed) {
                      /* Retry next tick, allowing clocks/presentation to run. */
@@ -13695,7 +13719,7 @@ index b4a1fe00..1de30f18 100644
                      s_get_held = 1;
                      s_get_held_value = put;
                      s_get_held_notify = s_notify_executed;
-@@ -1730,22 +2010,37 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1730,22 +2011,38 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
          }
          trace_begin = nv2a_ack_hitch_checkpoint(trace_frequency.QuadPart,
                                                 trace_begin, "ack_renderer_tick", 8);
@@ -13705,6 +13729,7 @@ index b4a1fe00..1de30f18 100644
          nv2a_ack_hitch_checkpoint(trace_frequency.QuadPart,
                                    trace_begin, "ack_yield", 8);
      }
++    recomp_renderer_stop_run();
      return 0;
  }
  
@@ -13735,7 +13760,7 @@ index b4a1fe00..1de30f18 100644
      if (g_nv2a_ack_thread) {
          fprintf(stderr, "  NV2A busy-bit ack: %zu register(s) acknowledged\n",
                  sizeof(NV2A_ACK) / sizeof(NV2A_ACK[0]));
-@@ -3564,6 +3859,19 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -3564,6 +3861,19 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
          }
      }
  
@@ -13755,7 +13780,7 @@ index b4a1fe00..1de30f18 100644
      xbox_WatchInit();
  #ifndef _WIN32
      /* Dynamic aliases use free slots and refuse foreign mappings. Exclude
-@@ -4161,6 +4469,8 @@ uint32_t xbox_ContiguousAllocRange(uint32_t size, uint32_t alignment,
+@@ -4161,6 +4471,8 @@ uint32_t xbox_ContiguousAllocRange(uint32_t size, uint32_t alignment,
          if (tail)
              contig_insert(i + 1, start + size, tail, 0);
          result = XBOX_CONTIG_BASE + start;
@@ -15024,6 +15049,45 @@ index 00000000..e20e4d22
 +}
 +
 +#endif
+diff --git a/src/platform/recomp_exit_hook.c b/src/platform/recomp_exit_hook.c
+index fe0dc8d5..ab796581 100644
+--- a/src/platform/recomp_exit_hook.c
++++ b/src/platform/recomp_exit_hook.c
+@@ -21,3 +21,17 @@ void recomp_exit_hook_run(const char *why)
+     if (fn != NULL)
+         fn(why);
+ }
++
++static void (*volatile s_renderer_stop)(void);
++
++void recomp_renderer_stop_set(void (*fn)(void))
++{
++    s_renderer_stop = fn;
++}
++
++void recomp_renderer_stop_run(void)
++{
++    void (*fn)(void) = s_renderer_stop;
++    if (fn != NULL)
++        fn();
++}
+diff --git a/src/platform/recomp_exit_hook.h b/src/platform/recomp_exit_hook.h
+index 437c6a07..5f92ea57 100644
+--- a/src/platform/recomp_exit_hook.h
++++ b/src/platform/recomp_exit_hook.h
+@@ -22,6 +22,12 @@ void recomp_exit_hook_set(recomp_exit_hook_fn fn);
+ /* Calls the hook, if one is set, with why ("window"). */
+ void recomp_exit_hook_run(const char *why);
+ 
++/* What the renderer runs on threads of its own (the pipeline builders): set by
++ * the renderer, run by the kernel's NV2A thread as it ends, so before exit()
++ * unloads the graphics driver under them. */
++void recomp_renderer_stop_set(void (*fn)(void));
++void recomp_renderer_stop_run(void);
++
+ #ifdef __cplusplus
+ }
+ #endif
 diff --git a/src/platform/win32_compat.h b/src/platform/win32_compat.h
 index 994b2560..453e9df8 100644
 --- a/src/platform/win32_compat.h
@@ -15294,7 +15358,7 @@ index 18291d77..6a4ba83e 100644
   * and whether it has been configured. */
  uint8_t usb_gamepad_address(int pad);
 diff --git a/src/video/CMakeLists.txt b/src/video/CMakeLists.txt
-index d2721d90..29f95e53 100644
+index d2721d90..bd38a625 100644
 --- a/src/video/CMakeLists.txt
 +++ b/src/video/CMakeLists.txt
 @@ -27,6 +27,24 @@ if(XBOXRECOMP_RENDERER STREQUAL "D3D11")
@@ -15322,6 +15386,15 @@ index d2721d90..29f95e53 100644
  else()
      # Each SDL3 GPU shader is compiled ahead of time from its compile unit
      # (shaders/sdlgpu/) to SPIR-V (Vulkan) and, on Windows, DXIL (Direct3D 12),
+@@ -37,7 +55,7 @@ else()
+     if(NV2A_DEPTH_VIEW_SHADER)
+         target_compile_definitions(xbox_video PRIVATE XBOXRECOMP_DEPTH_VIEW_SHADER=1)
+     endif()
+-    target_sources(xbox_video PRIVATE fb_window_sdl.c nv2a_sdlgpu.c ${_shader_headers})
++    target_sources(xbox_video PRIVATE fb_window_sdl.c nv2a_sdlgpu.c nv2a_sdlgpu_defaults.c ${_shader_headers})
+     target_include_directories(xbox_video PRIVATE ${_gen})
+     target_link_libraries(xbox_video PUBLIC SDL3::SDL3)
+     target_compile_definitions(xbox_video PUBLIC XBOXRECOMP_SDL3=1)
 diff --git a/src/video/fb_present.c b/src/video/fb_present.c
 index 65768302..83b8c149 100644
 --- a/src/video/fb_present.c
@@ -24539,10 +24612,18 @@ index e40d0bcf..b197e109 100644
  
  static uint32_t surface_color_bpp(uint32_t fmt)
 diff --git a/src/video/nv2a_sdlgpu.c b/src/video/nv2a_sdlgpu.c
-index fffccd5f..be6e4e19 100644
+index fffccd5f..5d825bcb 100644
 --- a/src/video/nv2a_sdlgpu.c
 +++ b/src/video/nv2a_sdlgpu.c
-@@ -43,9 +43,12 @@
+@@ -34,6 +34,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include "platform/frame_limit.h"
++#include "../platform/recomp_exit_hook.h"
+ #include <string.h>
+ 
+ #include "nv2a_d3d11.h"
+@@ -43,9 +44,12 @@
  #include "platform/recomp_profile.h"
  #include "../d3d/d3d8_swizzle.h"
  #include "../kernel/kernel.h"
@@ -24555,7 +24636,7 @@ index fffccd5f..be6e4e19 100644
  
  #include "sdlgpu/ub_vs.spirv.h"
  #include "sdlgpu/ps_main.spirv.h"
-@@ -81,6 +84,12 @@
+@@ -81,6 +85,12 @@
  #define DXIL(name) NULL, 0
  #endif
  
@@ -24568,7 +24649,7 @@ index fffccd5f..be6e4e19 100644
  extern ptrdiff_t xbox_GetMemoryOffset(void);
  
  #define CONTIG_BASE 0x80000000u
-@@ -106,13 +115,16 @@ static void fail(const char *what)
+@@ -106,13 +116,16 @@ static void fail(const char *what)
  /* ------------------------------------------------------------- profiling */
  
  /* RECOMP_D3D_PROFILE: per-frame cost of each stage, printed once a second. */
@@ -24587,7 +24668,7 @@ index fffccd5f..be6e4e19 100644
  
  void nv2a_d3d_prof_add(int slot, int64_t ticks, uint32_t verts)
  {
-@@ -126,14 +138,38 @@ int nv2a_d3d_prof_enabled(void)
+@@ -126,14 +139,38 @@ int nv2a_d3d_prof_enabled(void)
      return s_prof_on;
  }
  
@@ -24627,7 +24708,7 @@ index fffccd5f..be6e4e19 100644
      prev = now;
      if (!last) { last = now; return; }
      if (now - last < freq) return;
-@@ -145,8 +181,22 @@ static void prof_report(void)
+@@ -145,8 +182,22 @@ static void prof_report(void)
      fprintf(stderr, " ms/frame | %llu verts %llu draws %llu passes/frame\n",
              (unsigned long long)(s_prof_verts / frames), (unsigned long long)(s_prof_draws / frames),
              (unsigned long long)(s_prof_passes / frames));
@@ -24650,7 +24731,7 @@ index fffccd5f..be6e4e19 100644
      s_prof_verts = s_prof_draws = s_prof_passes = 0;
      frames = 0;
      worst = 0;
-@@ -203,6 +253,20 @@ static void frame_csv(int64_t pace)
+@@ -203,6 +254,20 @@ static void frame_csv(int64_t pace)
  }
  
  static uint32_t s_frame = 1;
@@ -24671,7 +24752,7 @@ index fffccd5f..be6e4e19 100644
  /* Bumped at every pushbuffer kick (see nv2a_d3d11.c). */
  static uint32_t s_epoch = 1;
  
-@@ -225,6 +289,103 @@ void nv2a_d3d_set_overlay_hooks(const NvOverlayHooks *hooks)
+@@ -225,6 +290,103 @@ void nv2a_d3d_set_overlay_hooks(const NvOverlayHooks *hooks)
  
  static volatile float s_aspect;
  
@@ -24775,7 +24856,7 @@ index fffccd5f..be6e4e19 100644
  /* The window's size in pixels; 0 if there is no window or it is minimised. */
  static int client_size(uint32_t *w, uint32_t *h)
  {
-@@ -243,7 +404,7 @@ float nv2a_d3d_display_aspect(void)
+@@ -243,7 +405,7 @@ float nv2a_d3d_display_aspect(void)
      float a = s_aspect;
      uint32_t w, h;
      if (a) return a;
@@ -24784,7 +24865,7 @@ index fffccd5f..be6e4e19 100644
      if (client_size(&w, &h)) return s_aspect = clamp_aspect((float)w / (float)h);
      if (SDL_WasInit(SDL_INIT_VIDEO)) {
          /* No window yet (sizing it): the display it will open on. */
-@@ -312,6 +473,7 @@ static const ShaderSource s_shader_src[SH_COUNT] = {
+@@ -312,6 +474,7 @@ static const ShaderSource s_shader_src[SH_COUNT] = {
  #endif
  };
  static SDL_GPUShader *s_shader[SH_COUNT];
@@ -24792,7 +24873,7 @@ index fffccd5f..be6e4e19 100644
  
  static int create_shaders(void)
  {
-@@ -331,6 +493,7 @@ static int create_shaders(void)
+@@ -331,6 +494,7 @@ static int create_shaders(void)
              ci.code = src->dxil;
              ci.code_size = src->dxil_size;
          } else if (formats & SDL_GPU_SHADERFORMAT_SPIRV) {
@@ -24800,7 +24881,7 @@ index fffccd5f..be6e4e19 100644
              ci.format = SDL_GPU_SHADERFORMAT_SPIRV;
              ci.code = src->spirv;
              ci.code_size = src->spirv_size;
-@@ -477,11 +640,19 @@ static void rec_uniform(int fragment, uint32_t slot, const void *data, uint32_t
+@@ -477,11 +641,19 @@ static void rec_uniform(int fragment, uint32_t slot, const void *data, uint32_t
      }
  }
  
@@ -24820,7 +24901,7 @@ index fffccd5f..be6e4e19 100644
      o->a = off;
      o->b = n;
  }
-@@ -591,6 +762,7 @@ static void flush_batch(void)
+@@ -591,6 +763,7 @@ static void flush_batch(void)
      SDL_EndGPURenderPass(rp);
  reset:
      graveyard_empty();
@@ -24828,7 +24909,7 @@ index fffccd5f..be6e4e19 100644
      s_b.nops = 0;
      s_b.arena_len = 0;
      s_b.color = s_b.depth = NULL;
-@@ -619,6 +791,10 @@ static void target(SDL_GPUTexture *color, int *color_clear, SDL_GPUTexture *dept
+@@ -619,6 +792,10 @@ static void target(SDL_GPUTexture *color, int *color_clear, SDL_GPUTexture *dept
      s_b.i0 = s_b.i1 = s_ipos;
  }
  
@@ -24839,7 +24920,7 @@ index fffccd5f..be6e4e19 100644
  /* Submit the command buffer, optionally fenced; data rings start over. */
  static void submit(SDL_GPUFence **fence)
  {
-@@ -641,6 +817,42 @@ static void submit(SDL_GPUFence **fence)
+@@ -641,6 +818,42 @@ static void submit(SDL_GPUFence **fence)
      s_cmd_serial++;
      s_vpos = s_ipos = s_upos = 0;
      s_b.v0 = s_b.v1 = s_b.i0 = s_b.i1 = 0;
@@ -24882,7 +24963,7 @@ index fffccd5f..be6e4e19 100644
  }
  
  /* --------------------------------------------------------- copy passes */
-@@ -800,6 +1012,118 @@ static void graveyard_empty(void)
+@@ -800,6 +1013,118 @@ static void graveyard_empty(void)
      s_samp_graveyard_n = 0;
  }
  
@@ -25001,7 +25082,7 @@ index fffccd5f..be6e4e19 100644
  /* ------------------------------------------------------------- pipelines */
  
  enum { FMT_NONE, FMT_BGRA8, FMT_RGBA16, FMT_R32F };
-@@ -808,8 +1132,8 @@ static SDL_GPUTextureFormat s_depth_format;
+@@ -808,8 +1133,8 @@ static SDL_GPUTextureFormat s_depth_format;
  typedef struct {
      uint8_t vs, ps, color, depth, prim, blend_enable, write_mask, cull;
      uint8_t front_ccw, zt, zw, zfunc, st, sfunc, rmask, wmask;
@@ -25012,7 +25093,7 @@ index fffccd5f..be6e4e19 100644
      int32_t bias;
      float slope;
  } PipeKey;
-@@ -898,77 +1222,504 @@ static SDL_GPUTextureFormat color_format(uint8_t f)
+@@ -898,77 +1223,537 @@ static SDL_GPUTextureFormat color_format(uint8_t f)
      }
  }
  
@@ -25251,9 +25332,37 @@ index fffccd5f..be6e4e19 100644
 +    s_build_ms = next;
 +}
 +
++/* The builder threads are inside the graphics driver for up to a second at a
++ * time. exit() (every ordinary way out on Linux) unloads the driver, and one
++ * still building crashed the process on its way out. They are stopped first:
++ * by the renderer's own thread when it ends (recomp_renderer_stop_run), and
++ * from atexit for a process that never stops it. The second alone is not
++ * enough, since the driver's exit work can be registered after it and so run
++ * before it. Windows' ExitProcess ends the threads itself. */
++static SDL_AtomicInt s_pipe_stop, s_pipe_threads;
++
++static void pipe_threads_stop(void)
++{
++    int waited;                          /* at most 5 s for the pipelines being built */
++    SDL_SetAtomicInt(&s_pipe_stop, 1);
++    SDL_SignalSemaphore(s_pq_sem);       /* the two queue workers wait on it */
++    SDL_SignalSemaphore(s_pq_sem);
++    for (waited = 0; SDL_GetAtomicInt(&s_pipe_threads) > 0 && waited < 5000; waited += 2)
++        SDL_Delay(2);
++}
++
++static int pipe_thread_start(SDL_ThreadFunction fn, const char *name, void *arg)
++{
++    SDL_Thread *t;
++    SDL_AddAtomicInt(&s_pipe_threads, 1);
++    if ((t = SDL_CreateThread(fn, name, arg)) != NULL) { SDL_DetachThread(t); return 1; }
++    SDL_AddAtomicInt(&s_pipe_threads, -1);
++    return 0;
++}
++
 +static void warm_loop(void)
 +{
-+    for (;;) {
++    while (!SDL_GetAtomicInt(&s_pipe_stop)) {
 +        uint32_t i = (uint32_t)SDL_AddAtomicInt(&s_warm_next, 1);
 +        PipeKey *k;
 +        uint64_t h;
@@ -25298,6 +25407,7 @@ index fffccd5f..be6e4e19 100644
 +    (void)unused;
 +    warm_loop();
 +    SDL_AddAtomicInt(&s_warm_active, -1);
++    SDL_AddAtomicInt(&s_pipe_threads, -1);
 +    return 0;
 +}
 +
@@ -25322,6 +25432,7 @@ index fffccd5f..be6e4e19 100644
 +        uint32_t j;
 +        static unsigned slow_logged;
 +        SDL_WaitSemaphore(s_pq_sem);
++        if (SDL_GetAtomicInt(&s_pipe_stop)) break;
 +        pipe_lock();
 +        if (s_pq_head == s_pq_tail) { pipe_unlock(); continue; }
 +        key = s_pq[s_pq_head++ % PQ_SIZE];
@@ -25353,13 +25464,16 @@ index fffccd5f..be6e4e19 100644
 +        if (ms > 40.0 && slow_logged++ < 40)
 +            fprintf(stderr, "[SDLGPU] pipeline took %.0f ms in the background (spec %u, ps %u)\n", ms, key.spec, key.ps);
 +    }
++    SDL_AddAtomicInt(&s_pipe_threads, -1);
 +    return 0;
 +}
 +
 +static void pipe_async_init(void)
 +{
 +    const char *e = getenv("RECOMP_SDLGPU_ASYNC");
-+    SDL_Thread *t;
++#ifdef XBOXRECOMP_SDLGPU_ASYNC_DEFAULT
++    if (!e) e = XBOXRECOMP_SDLGPU_ASYNC_DEFAULT;
++#endif
 +    s_async = !(e && !strcmp(e, "0"));
 +    if (!s_async) return;
 +    s_pipe_lock = SDL_CreateMutex();
@@ -25367,11 +25481,12 @@ index fffccd5f..be6e4e19 100644
 +    if (!s_pipe_lock || !s_pq_sem) { s_async = 0; return; }
 +    pipe_file_open();
 +    SDL_SetAtomicInt(&s_warm_active, 1);
-+    t = SDL_CreateThread(pipe_worker, "mm3 pipelines", NULL);
-+    if (!t) { s_async = 0; SDL_SetAtomicInt(&s_warm_active, 0); return; }
-+    SDL_DetachThread(t);
-+    if ((t = SDL_CreateThread(pipe_worker, "mm3 pipelines 2", &s_async)) != NULL)   /* a second builder: no warm-up */
-+        SDL_DetachThread(t);
++    if (!pipe_thread_start(pipe_worker, "mm3 pipelines", NULL)) {
++        s_async = 0; SDL_SetAtomicInt(&s_warm_active, 0); return;
++    }
++    recomp_renderer_stop_set(pipe_threads_stop);
++    atexit(pipe_threads_stop);
++    pipe_thread_start(pipe_worker, "mm3 pipelines 2", &s_async);   /* a second builder: no warm-up */
 +    {
 +        const char *pre = getenv("RECOMP_SDLGPU_PRELOAD");
 +        if (pre && pre[0] == '1' && s_warm_n) {
@@ -25381,8 +25496,7 @@ index fffccd5f..be6e4e19 100644
 +            if (helpers > 3) helpers = 3;
 +            for (n = 0; n < helpers; n++) {
 +                SDL_AddAtomicInt(&s_warm_active, 1);
-+                if ((t = SDL_CreateThread(warm_helper, "mm3 pipelines warm", NULL)) != NULL) SDL_DetachThread(t);
-+                else SDL_AddAtomicInt(&s_warm_active, -1);
++                if (!pipe_thread_start(warm_helper, "mm3 pipelines warm", NULL)) SDL_AddAtomicInt(&s_warm_active, -1);
 +            }
 +            while (SDL_GetAtomicInt(&s_warm_active) > 0 && qpc() - t0 < limit)
 +                SDL_Delay(5);
@@ -25576,7 +25690,7 @@ index fffccd5f..be6e4e19 100644
  }
  
  static void pipe_key_plain(PipeKey *k, uint8_t vs, uint8_t ps, uint8_t color, uint8_t prim)
-@@ -986,6 +1737,7 @@ typedef Nv2aSamplerSlot SampSlot;
+@@ -986,6 +1771,7 @@ typedef Nv2aSamplerSlot SampSlot;
  static SampSlot s_samp[SAMP_SLOTS];
  static SDL_GPUSampler *s_linear_clamp, *s_point_clamp;
  static SDL_GPUTexture *s_dummy_2d, *s_dummy_cube, *s_dummy_volume;
@@ -25584,7 +25698,7 @@ index fffccd5f..be6e4e19 100644
  
  static SDL_GPUSamplerAddressMode addr_mode(uint32_t m)
  {
-@@ -1093,6 +1845,14 @@ int nv2a_d3d_init(void)
+@@ -1093,6 +1879,14 @@ int nv2a_d3d_init(void)
      }
      if (!s_dev) { fail("SDL_CreateGPUDevice"); return 0; }
      fprintf(stderr, "[SDLGPU] device: %s\n", SDL_GetGPUDeviceDriver(s_dev));
@@ -25599,7 +25713,7 @@ index fffccd5f..be6e4e19 100644
      if (!create_shaders()) return 0;
      s_pipes = (PipeSlot *)calloc(PIPE_SLOTS, sizeof *s_pipes);
      if (!s_pipes) return 0;
-@@ -1100,6 +1860,8 @@ int nv2a_d3d_init(void)
+@@ -1100,6 +1894,8 @@ int nv2a_d3d_init(void)
      if (!SDL_GPUTextureSupportsFormat(s_dev, s_depth_format, SDL_GPU_TEXTURETYPE_2D,
              SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER))
          s_depth_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT;
@@ -25608,7 +25722,7 @@ index fffccd5f..be6e4e19 100644
      {
          SDL_GPUBufferCreateInfo b;
          SDL_GPUTransferBufferCreateInfo t;
-@@ -1141,6 +1903,11 @@ int nv2a_d3d_init(void)
+@@ -1141,6 +1937,11 @@ int nv2a_d3d_init(void)
          s_dummy_volume = make_volume(1, 1, 1, 1);
          if (!s_dummy_volume || !s_dummy_2d || !s_dummy_cube || !s_linear_clamp || !s_point_clamp) return 0;
          upload_texture(s_dummy_2d, 0, 0, 1, 1, black, 4);
@@ -25620,7 +25734,7 @@ index fffccd5f..be6e4e19 100644
          upload_texture(s_dummy_volume, 0, 0, 1, 1, black, 4);
          for (f = 0; f < 6; f++) upload_texture(s_dummy_cube, 0, (uint32_t)f, 1, 1, black + f, 4);
          copy_end();
-@@ -1152,7 +1919,7 @@ int nv2a_d3d_init(void)
+@@ -1152,7 +1953,7 @@ int nv2a_d3d_init(void)
              fail("SDL_ClaimWindowForGPUDevice");
              s_window = NULL;
          } else {
@@ -25629,7 +25743,7 @@ index fffccd5f..be6e4e19 100644
              SDL_GPUPresentMode mode = SDL_GPU_PRESENTMODE_VSYNC;
              if (!vsync) {
                  if (SDL_WindowSupportsGPUPresentMode(s_dev, s_window, SDL_GPU_PRESENTMODE_IMMEDIATE))
-@@ -1161,6 +1928,10 @@ int nv2a_d3d_init(void)
+@@ -1161,6 +1962,10 @@ int nv2a_d3d_init(void)
                      mode = SDL_GPU_PRESENTMODE_MAILBOX;
              }
              SDL_SetGPUSwapchainParameters(s_dev, s_window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, mode);
@@ -25640,7 +25754,7 @@ index fffccd5f..be6e4e19 100644
          }
      }
      display_config(1);
-@@ -1200,10 +1971,21 @@ typedef struct {
+@@ -1200,10 +2005,21 @@ typedef struct {
      int chain_levels;
      uint32_t chain_gen[16];
      uint8_t *shadow;
@@ -25662,7 +25776,7 @@ index fffccd5f..be6e4e19 100644
  } Surface;
  
  typedef struct {
-@@ -1214,7 +1996,6 @@ typedef struct {
+@@ -1214,7 +2030,6 @@ typedef struct {
      int y16_clear;
      uint32_t zf, w, h;
      uint32_t gen, y16_gen, seq;
@@ -25670,7 +25784,7 @@ index fffccd5f..be6e4e19 100644
      uint32_t used_frame;
  } Depth;
  
-@@ -1358,6 +2139,108 @@ static const uint8_t *surface_guest_rows(const Surface *s, uint32_t *pitch)
+@@ -1358,6 +2173,108 @@ static const uint8_t *surface_guest_rows(const Surface *s, uint32_t *pitch)
  static uint8_t *s_sync_rows;
  static size_t s_sync_cap;
  
@@ -25779,7 +25893,7 @@ index fffccd5f..be6e4e19 100644
  /* CPU writes to a surface's guest memory, merged over what the GPU drew (see
   * surface_sync_impl in nv2a_d3d11.c). */
  static void surface_sync_impl(Surface *s, int force)
-@@ -1369,18 +2252,31 @@ static void surface_sync_impl(Surface *s, int force)
+@@ -1369,18 +2286,31 @@ static void surface_sync_impl(Surface *s, int force)
      const uint8_t *g;
      SDL_GPUTexture *img, *msk = NULL;
      float span0, span1;
@@ -25812,7 +25926,7 @@ index fffccd5f..be6e4e19 100644
      }
      if (bytes > s_sync_cap) {
          uint8_t *rows = (uint8_t *)realloc(s_sync_rows, bytes);
-@@ -1412,7 +2308,10 @@ static void surface_sync_impl(Surface *s, int force)
+@@ -1412,7 +2342,10 @@ static void surface_sync_impl(Surface *s, int force)
                      if (x > x1) x1 = x;
                  }
          }
@@ -25824,7 +25938,7 @@ index fffccd5f..be6e4e19 100644
          if (getenv("RECOMP_D3D_TRACE"))
              fprintf(stderr, "[SDLGPU] CPU wrote surface %08X (frame %u) %u,%u-%u,%u\n",
                      s->phys, s_frame, x0, y0, x1, y1);
-@@ -1435,6 +2334,9 @@ static void surface_sync_impl(Surface *s, int force)
+@@ -1435,6 +2368,9 @@ static void surface_sync_impl(Surface *s, int force)
          s_sync_rows = old_shadow;
          s_sync_cap = old_shadow ? bytes : 0;
      }
@@ -25834,7 +25948,7 @@ index fffccd5f..be6e4e19 100644
      s->synced_frame = s_epoch;
      s->gen++;
  }
-@@ -1548,6 +2450,41 @@ static Depth *depth_find(uint32_t p)
+@@ -1548,6 +2484,41 @@ static Depth *depth_find(uint32_t p)
      return best;
  }
  
@@ -25876,7 +25990,7 @@ index fffccd5f..be6e4e19 100644
  static Depth *depth_get(uint32_t va, uint32_t iw, uint32_t ih)
  {
      uint32_t p = phys(va);
-@@ -1634,8 +2571,62 @@ typedef struct TexEntry {
+@@ -1634,8 +2605,62 @@ typedef struct TexEntry {
      size_t bytes;
      SDL_GPUTexture *tex;
      struct TexEntry *next;
@@ -25939,7 +26053,7 @@ index fffccd5f..be6e4e19 100644
  #define TEX_BUCKETS 1024
  static TexEntry *s_tex_bucket[TEX_BUCKETS];
  static size_t s_tex_bytes, s_tex_count;
-@@ -1696,6 +2687,7 @@ static SDL_GPUTexture *texture_get_impl(const NvD3DTexture *t, int *guest_levels
+@@ -1696,6 +2721,7 @@ static SDL_GPUTexture *texture_get_impl(const NvD3DTexture *t, int *guest_levels
      uint32_t *pal = NULL, *px = NULL;
      SDL_GPUTextureFormat host_format;
      int hl, is_new, native;
@@ -25947,7 +26061,7 @@ index fffccd5f..be6e4e19 100644
  
      if (guest_levels) *guest_levels = 1;
      if (!tex_layout(t, &L)) return NULL;
-@@ -1717,16 +2709,86 @@ static SDL_GPUTexture *texture_get_impl(const NvD3DTexture *t, int *guest_levels
+@@ -1717,16 +2743,86 @@ static SDL_GPUTexture *texture_get_impl(const NvD3DTexture *t, int *guest_levels
          e->used = s_frame;
          return e->tex;
      }
@@ -26034,7 +26148,7 @@ index fffccd5f..be6e4e19 100644
      hl = host_levels(&L, t);
      host_format = texture_host_format(t, &L, hl);
      native = host_format != SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
-@@ -1786,6 +2848,7 @@ static SDL_GPUTexture *texture_get_impl(const NvD3DTexture *t, int *guest_levels
+@@ -1786,6 +2882,7 @@ static SDL_GPUTexture *texture_get_impl(const NvD3DTexture *t, int *guest_levels
      }
      e->hash = h;
      e->pal_hash = ph;
@@ -26042,7 +26156,7 @@ index fffccd5f..be6e4e19 100644
      e->checked_epoch = s_epoch;
      e->used = s_frame;
      if (is_new) {
-@@ -1865,20 +2928,29 @@ static uint32_t write_mask(const NvD3DState *st, Surface *s)
+@@ -1865,20 +2962,29 @@ static uint32_t write_mask(const NvD3DState *st, Surface *s)
  }
  
  static int s_draw_textured, s_draw_reads_wide;
@@ -26080,7 +26194,7 @@ index fffccd5f..be6e4e19 100644
  /* The levels of a swizzled render target found as one chain (see
   * surface_chain in nv2a_d3d11.c). */
  static SDL_GPUTexture *surface_chain(Surface *rt, const NvD3DTexture *t, int *levels)
-@@ -2029,6 +3101,124 @@ static Op *draw_op(OpKind kind, uint32_t count, uint32_t first)
+@@ -2029,6 +3135,124 @@ static Op *draw_op(OpKind kind, uint32_t count, uint32_t first)
  
  /* Everything a draw needs apart from its vertices, recorded into the batch
   * (see setup_pipeline in nv2a_d3d11.c, which this follows step for step). */
@@ -26205,7 +26319,7 @@ index fffccd5f..be6e4e19 100644
  static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
                            uint32_t *out_gw, uint32_t *out_gh, uint32_t *out_zmax, int indexed)
  {
-@@ -2039,13 +3229,15 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
+@@ -2039,13 +3263,15 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
      PSBorder pb;
      SDL_GPUTexture *srv[13] = { 0 };
      void *smp[4] = { 0 };
@@ -26223,7 +26337,7 @@ index fffccd5f..be6e4e19 100644
      s_draw_tex_addr = 0;
      s_draw_bspline = 0;
  
-@@ -2071,21 +3263,27 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
+@@ -2071,21 +3297,27 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
          Surface *rt;
          Depth *zt;
          if (t->color != 0x35 || t->cube || !t->addr) continue;
@@ -26258,7 +26372,7 @@ index fffccd5f..be6e4e19 100644
      memset(&pb, 0, sizeof pb);
      for (n = 0; n < 4; n++) {
          const NvD3DTexture *t = &st->tex[n];
-@@ -2105,11 +3303,14 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
+@@ -2105,11 +3337,14 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
          s_draw_textured = 1;
          if (!s_draw_tex_addr) s_draw_tex_addr = t->addr;
          if (rt && rt->sx > rt->sy * 1.001f) s_draw_reads_wide = 1;
@@ -26274,7 +26388,7 @@ index fffccd5f..be6e4e19 100644
          } else if (rt) {
              surface_sync(rt, 0);
              view = rt == s ? feedback_copy(rt) : rt->tex;
-@@ -2133,7 +3334,8 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
+@@ -2133,7 +3368,8 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
                  }
              }
          } else {
@@ -26284,7 +26398,7 @@ index fffccd5f..be6e4e19 100644
              if (kind == K_LIN) {
                  pc.tex_scale[n][0] = 1.0f / (float)t->width;
                  pc.tex_scale[n][1] = 1.0f / (float)t->height;
-@@ -2146,11 +3348,24 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
+@@ -2146,11 +3382,24 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
              pc.tex_scale[n][2] = pc.tex_scale[n][3] = 1.0f;
          }
          if (!view) continue;
@@ -26311,7 +26425,7 @@ index fffccd5f..be6e4e19 100644
              s_draw_bspline = 1;
          pc.tex_info[n][0] = (t->control0 >> 2) & 1;
          pc.tex_info[n][1] = (t->filter >> 28) | (tex_volume(t) ? 256u : 0u);
-@@ -2177,7 +3392,7 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
+@@ -2177,7 +3426,7 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
      /* A sampled surface's CPU upload or a copy ended this draw's batch;
       * make its targets current again. */
      if (!(s_b.open && s_b.color == (s ? s->tex : NULL) && s_b.depth == (d ? d->tex : NULL)) &&
@@ -26320,7 +26434,7 @@ index fffccd5f..be6e4e19 100644
          return 0;
  
      for (n = 0; n < 8; n++) {
-@@ -2197,6 +3412,41 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
+@@ -2197,6 +3446,41 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
      pc.alpha_func = st->alpha_func;
      pc.alpha_ref = st->alpha_ref;
      pc.ps_flags = (st->rc_seen ? 1u : 0u) | (st->alpha_test ? 2u : 0u) | (s_draw_bspline ? 4u : 0u);
@@ -26362,7 +26476,7 @@ index fffccd5f..be6e4e19 100644
      pc.clip_plane = st->clip_plane_mode;
      pc.other_input = st->other_stage_input;
      pc.dot_map = st->dot_rgb_mapping;
-@@ -2229,7 +3479,7 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
+@@ -2229,7 +3513,7 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
      }
      /* Texture reads can end the batch. */
      if (!(s_b.open && s_b.color == (s ? s->tex : NULL) && s_b.depth == (d ? d->tex : NULL)) &&
@@ -26371,7 +26485,7 @@ index fffccd5f..be6e4e19 100644
          return 0;
  
      if (st->poly_offset_fill && !(wdepth && d)) {
-@@ -2242,6 +3492,7 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
+@@ -2242,6 +3526,7 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
          static const uint8_t ps[4] = { SH_PS_MAIN, SH_PS_MAIN_FLAT, SH_PS_WDEPTH, SH_PS_WDEPTH_FLAT };
          k.vs = SH_UB_VS;
          k.ps = ps[v];
@@ -26379,7 +26493,7 @@ index fffccd5f..be6e4e19 100644
      }
      k.color = s ? FMT_BGRA8 : FMT_NONE;
      k.depth = d ? 1 : 0;
-@@ -2252,15 +3503,16 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
+@@ -2252,15 +3537,16 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
      k.sf = (uint16_t)st->blend_sfactor;
      k.df = (uint16_t)st->blend_dfactor;
      k.eq = (uint16_t)st->blend_equation;
@@ -26399,7 +26513,7 @@ index fffccd5f..be6e4e19 100644
          k.st = st->stencil_test ? 1 : 0;
          k.sfunc = (uint8_t)(st->stencil_func & 7);
          k.rmask = (uint8_t)st->stencil_func_mask;
-@@ -2271,7 +3523,7 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
+@@ -2271,7 +3557,7 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
      } else {
          k.zfunc = 7; k.sfunc = 7;
      }
@@ -26408,7 +26522,7 @@ index fffccd5f..be6e4e19 100644
      if ((st->blend_sfactor | st->blend_dfactor) & 0x8000) {
          float c[4];
          unpack4(st->blend_color, c);
-@@ -2320,7 +3572,8 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
+@@ -2320,7 +3606,8 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
  
  int nv2a_d3d_widescreen(void)
  {
@@ -26418,7 +26532,7 @@ index fffccd5f..be6e4e19 100644
  }
  
  /* Last presentation rectangle, normalized to client coordinates. */
-@@ -2362,6 +3615,74 @@ void nv2a_d3d_zpass_clear(void)
+@@ -2362,6 +3649,74 @@ void nv2a_d3d_zpass_clear(void)
      s_zpass = 0;
  }
  
@@ -26493,7 +26607,7 @@ index fffccd5f..be6e4e19 100644
  uint32_t nv2a_d3d_zpass_read(void)
  {
      double px;
-@@ -2427,12 +3748,15 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
+@@ -2427,12 +3782,15 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
      /* Room for this draw's data in the current command buffer, or a new one. */
      if (need > VB_BYTES - s_vpos || ib_bytes > IB_BYTES - s_ipos)
          submit(NULL);
@@ -26510,7 +26624,7 @@ index fffccd5f..be6e4e19 100644
          float xlo = 1e30f, xhi = -1e30f, ylo = 1e30f, yhi = -1e30f;
          uint32_t k;
          int flat = 1;
-@@ -2456,6 +3780,9 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
+@@ -2456,6 +3814,9 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
              d.x0 = xlo; d.y0 = ylo; d.x1 = xhi; d.y1 = yhi;
              d.tex = s_draw_tex_addr; d.textured = s_draw_textured; d.reads_wide = s_draw_reads_wide;
              use_dx = s_overlay.place(&d, count <= dx_cap ? dx : NULL, &squeeze, &shift);
@@ -26520,7 +26634,7 @@ index fffccd5f..be6e4e19 100644
          }
      }
  
-@@ -2481,6 +3808,11 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
+@@ -2481,6 +3842,11 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
                      s_overlay.sanitize_vertex_upload(p + uc.at[i][0] - s_vpos, &attr[i], i, lo, count);
      }
      uc.info[2] = 0xFFFFFFFFu;
@@ -26532,7 +26646,7 @@ index fffccd5f..be6e4e19 100644
      if (use_dx) {
          memcpy(p + at, dx, count * 4);
          uc.info[2] = s_vpos + at;
-@@ -2501,9 +3833,22 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
+@@ -2501,9 +3867,22 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
              uc.info[0] = start;
          }
          /* Every slot the vertex shader declares gets data at least once per
@@ -26558,7 +26672,7 @@ index fffccd5f..be6e4e19 100644
          rec_uniform(0, 1, s_zero_block, sizeof s_zero_block);
      }
      uc.map[0] = 2.0f / (float)gw;
-@@ -2520,6 +3865,11 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
+@@ -2520,6 +3899,11 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
      rec_uniform(0, 0, &uc, sizeof uc);
      rec_uniform(1, 0, s_zero_block, sizeof s_zero_block);
      draw_op(OP_DRAWI, ni, first_index);
@@ -26570,7 +26684,7 @@ index fffccd5f..be6e4e19 100644
      s_vpos += (at + 255) & ~255u;
      s_ipos += (ib_bytes + 255) & ~255u;
      s_b.v1 = s_vpos;
-@@ -2586,6 +3936,10 @@ void nv2a_sdlgpu_zcount(const NvD3DState *st, Surface *s, uint32_t first_index,
+@@ -2586,6 +3970,10 @@ void nv2a_sdlgpu_zcount(const NvD3DState *st, Surface *s, uint32_t first_index,
      target(s->tex, &s->clear, s_cur_ds ? s_cur_ds->tex : NULL, s_cur_ds ? &s_cur_ds->clear : NULL);
  }
  
@@ -26581,7 +26695,7 @@ index fffccd5f..be6e4e19 100644
  static void zpass_collect(void)
  {
      SDL_GPUTransferBuffer *tb;
-@@ -2594,23 +3948,33 @@ static void zpass_collect(void)
+@@ -2594,23 +3982,33 @@ static void zpass_collect(void)
      SDL_GPUTextureTransferInfo info;
      uint32_t levels = 1, m, lw, lh;
      SDL_GPUTexture *sum;
@@ -26622,7 +26736,7 @@ index fffccd5f..be6e4e19 100644
      memset(&r, 0, sizeof r);
      memset(&info, 0, sizeof info);
      r.texture = sum; r.mip_level = levels - 1; r.w = r.h = r.d = 1;
-@@ -2621,16 +3985,16 @@ static void zpass_collect(void)
+@@ -2621,16 +4019,16 @@ static void zpass_collect(void)
      if (fence) {
          float avg = 0;
          const float *v;
@@ -26642,7 +26756,7 @@ index fffccd5f..be6e4e19 100644
  }
  
  /* ------------------------------------------------------------------ clear */
-@@ -2677,7 +4041,6 @@ void nv2a_d3d_clear(const NvD3DState *st, uint32_t flags, uint32_t color,
+@@ -2677,7 +4075,6 @@ void nv2a_d3d_clear(const NvD3DState *st, uint32_t flags, uint32_t color,
      if (y1 >= gh) y1 = gh - 1;
      if (x0 > x1 || y0 > y1)
          return;
@@ -26650,7 +26764,7 @@ index fffccd5f..be6e4e19 100644
      pipe_key_plain(&k, SH_CLEAR_VS, SH_CLEAR_PS, s ? FMT_BGRA8 : FMT_NONE,
                     SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP);
      k.write_mask = (uint8_t)mask;
-@@ -2742,6 +4105,177 @@ static int s_wb_pending;
+@@ -2742,6 +4139,177 @@ static int s_wb_pending;
  static uint32_t s_wb_mask;
  static SDL_GPUFence *s_wb_fence;
  
@@ -26828,7 +26942,7 @@ index fffccd5f..be6e4e19 100644
  static void writeback_drop_surface(Surface *s)
  {
      unsigned slot = (unsigned)(s - s_surf);
-@@ -2780,7 +4314,7 @@ static int wb_surface_ok(const Surface *s)
+@@ -2780,7 +4348,7 @@ static int wb_surface_ok(const Surface *s)
  static int writeback_finish(int wait)
  {
      int i;
@@ -26837,7 +26951,7 @@ index fffccd5f..be6e4e19 100644
          /* Every copy was dropped while its fence was pending: release it. */
          if (s_wb_fence) {
              SDL_ReleaseGPUFence(s_dev, s_wb_fence);
-@@ -2791,7 +4325,7 @@ static int writeback_finish(int wait)
+@@ -2791,7 +4359,7 @@ static int writeback_finish(int wait)
      if (s_wb_fence) {
          if (!wait && !SDL_QueryGPUFence(s_dev, s_wb_fence))
              return 0;
@@ -26846,7 +26960,7 @@ index fffccd5f..be6e4e19 100644
          SDL_ReleaseGPUFence(s_dev, s_wb_fence);
          s_wb_fence = NULL;
      }
-@@ -2801,7 +4335,7 @@ static int writeback_finish(int wait)
+@@ -2801,7 +4369,7 @@ static int writeback_finish(int wait)
          const uint8_t *m;
          uint8_t *dst;
          uint32_t x, y, rowb;
@@ -26855,7 +26969,7 @@ index fffccd5f..be6e4e19 100644
          if (!(s_wb_mask & (1u << i)))
              continue;
          if (!wb_surface_ok(s) || k->w != s->w || k->h != s->h) {
-@@ -2814,16 +4348,19 @@ static int writeback_finish(int wait)
+@@ -2814,16 +4382,19 @@ static int writeback_finish(int wait)
              continue;
          k->pending = 0;
          s_wb_mask &= ~(1u << i);
@@ -26877,7 +26991,7 @@ index fffccd5f..be6e4e19 100644
              if (s->bpp == 4) {
                  if (amode < 0) {
                      memcpy(row, src, rowb);
-@@ -2843,15 +4380,39 @@ static int writeback_finish(int wait)
+@@ -2843,15 +4414,39 @@ static int writeback_finish(int wait)
              memcpy(s->shadow + (size_t)y * rowb, row, rowb);
          }
          SDL_UnmapGPUTransferBuffer(s_dev, k->tb);
@@ -26918,7 +27032,7 @@ index fffccd5f..be6e4e19 100644
      return 1;
  }
  
-@@ -2863,7 +4424,18 @@ static void writeback_surfaces(void)
+@@ -2863,7 +4458,18 @@ static void writeback_surfaces(void)
          enabled = !getenv("RECOMP_D3D_NO_WRITEBACK");
      if (!enabled)
          return;
@@ -26938,7 +27052,7 @@ index fffccd5f..be6e4e19 100644
      for (i = 0; i < MAX_SURFACES; i++) {
          Surface *s = &s_surf[i];
          WbSlot *k = &s_wb[i];
-@@ -2889,14 +4461,33 @@ static void writeback_surfaces(void)
+@@ -2889,14 +4495,33 @@ static void writeback_surfaces(void)
          r.w = s->w; r.h = s->h; r.d = 1;
          info.transfer_buffer = k->tb;
          SDL_DownloadFromGPUTexture(s_copy, &r, &info);
@@ -26974,7 +27088,7 @@ index fffccd5f..be6e4e19 100644
  }
  
  /* ---------------------------------------------------------------- present */
-@@ -2908,6 +4499,48 @@ static uint64_t s_last_present, s_last_flip;
+@@ -2908,6 +4533,48 @@ static uint64_t s_last_present, s_last_flip;
  static Surface *s_shown;
  
  /* Read a texture back and write it as a 24-bit BMP. */
@@ -27023,7 +27137,7 @@ index fffccd5f..be6e4e19 100644
  static void write_bmp(SDL_GPUTexture *tex, uint32_t w, uint32_t h, const char *path)
  {
      SDL_GPUTransferBufferCreateInfo ci = { SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, w * h * 4, 0 };
-@@ -2926,7 +4559,7 @@ static void write_bmp(SDL_GPUTexture *tex, uint32_t w, uint32_t h, const char *p
+@@ -2926,7 +4593,7 @@ static void write_bmp(SDL_GPUTexture *tex, uint32_t w, uint32_t h, const char *p
      copy_end();
      submit(&fence);
      if (fence) {
@@ -27032,7 +27146,7 @@ index fffccd5f..be6e4e19 100644
          SDL_ReleaseGPUFence(s_dev, fence);
      }
      if ((m = (const uint8_t *)SDL_MapGPUTransferBuffer(s_dev, tb, false)) != NULL) {
-@@ -2986,6 +4619,85 @@ static void capture_image(SDL_GPUTexture *tex, uint32_t w, uint32_t h)
+@@ -2986,6 +4653,85 @@ static void capture_image(SDL_GPUTexture *tex, uint32_t w, uint32_t h)
      remaining--;
  }
  
@@ -27118,7 +27232,7 @@ index fffccd5f..be6e4e19 100644
  /* Draw surface s (with the overlay in *pc) into a w x h target, letterboxed
   * to the display aspect when asked. */
  static void composite(SDL_GPUTexture *dst, uint32_t w, uint32_t h, Surface *s,
-@@ -3125,10 +4837,15 @@ static int present_kept_image(FlipPacing *pacing)
+@@ -3125,10 +4871,15 @@ static int present_kept_image(FlipPacing *pacing)
      if (!s_window || !s_kept) return 0;
      copy_end();
      flush_batch();
@@ -27136,7 +27250,7 @@ index fffccd5f..be6e4e19 100644
      RECOMP_PROFILE_END();
      if (sc) {
          SDL_GPUBlitInfo bi;
-@@ -3185,6 +4902,9 @@ static void present_surface(Surface *s, FlipPacing *pacing)
+@@ -3185,6 +4936,9 @@ static void present_surface(Surface *s, FlipPacing *pacing)
      composite(s_kept, w, h, s, &pc, 1);
      if (!getenv("RECOMP_CAPTURE_SURFACE"))
          capture_image(s_kept, w, h);
@@ -27146,7 +27260,7 @@ index fffccd5f..be6e4e19 100644
      if (present_kept_image(pacing))
          s->cpu_present_pending = 0;
  }
-@@ -3192,9 +4912,37 @@ static void present_surface(Surface *s, FlipPacing *pacing)
+@@ -3192,9 +4946,37 @@ static void present_surface(Surface *s, FlipPacing *pacing)
  /* The flip completes at the display's next vertical blank (see pace_vblank
   * in nv2a_d3d11.c): RECOMP_FPS_LIMIT=N sets the rate (default 60, 0 =
   * unpaced). The wait is SDL_DelayPrecise, then a short spin. */
@@ -27185,7 +27299,7 @@ index fffccd5f..be6e4e19 100644
      static int64_t next;
      int64_t now, freq = qpf();
      extern int xbox_FramebufferPaused(void);
-@@ -3203,16 +4951,18 @@ static void pace_vblank(void)
+@@ -3203,16 +4985,18 @@ static void pace_vblank(void)
          fbw_sdl_pump();
          next = 0;
      }
@@ -27208,7 +27322,7 @@ index fffccd5f..be6e4e19 100644
          if (remain > spin)
              SDL_DelayPrecise((Uint64)((double)(remain - spin) * 1e9 / (double)freq));
          while (qpc() < next) SDL_CPUPauseInstruction();
-@@ -3226,23 +4976,30 @@ static void display_config(int now)
+@@ -3226,23 +5010,30 @@ static void display_config(int now)
  {
      static uint32_t seen_w, seen_h, done_w, done_h;
      static uint64_t seen_at;
@@ -27242,7 +27356,7 @@ index fffccd5f..be6e4e19 100644
          scale = (float)atof(e);
      } else {
          const char *ss = getenv("RECOMP_SUPERSAMPLE");
-@@ -3267,6 +5024,11 @@ static void display_config(int now)
+@@ -3267,6 +5058,11 @@ static void display_config(int now)
      }
      s_scale = scale;
      s_aspect = aspect;
@@ -27254,7 +27368,7 @@ index fffccd5f..be6e4e19 100644
      fprintf(stderr, "[SDLGPU] rendering %ux%u (window %ux%u, aspect %.3f)\n",
              (uint32_t)(GUEST_W * s_scale * widen() + 0.5f), (uint32_t)(GUEST_H * s_scale + 0.5f),
              w, h, aspect);
-@@ -3303,12 +5065,25 @@ static Surface *scan_surface(uint32_t va, uint32_t pitch)
+@@ -3303,12 +5099,25 @@ static Surface *scan_surface(uint32_t va, uint32_t pitch)
      return s;
  }
  
@@ -27280,7 +27394,7 @@ index fffccd5f..be6e4e19 100644
      fbw_sdl_pump();
      if (s_overlay.frame) s_overlay.frame();
      s = surface_find(phys(surface_addr));
-@@ -3316,12 +5091,16 @@ void nv2a_d3d_flip_present(uint32_t surface_addr, uint32_t pitch, int show)
+@@ -3316,12 +5125,16 @@ void nv2a_d3d_flip_present(uint32_t surface_addr, uint32_t pitch, int show)
          s = scan_surface(surface_addr, pitch);
      s_shown = s;
      s_last_flip = SDL_GetTicks();
@@ -27298,7 +27412,7 @@ index fffccd5f..be6e4e19 100644
          if (s_prof_on > 0) {
              s_prof[PROF_WRITEBACK] += t1 - t0;
              s_prof[PROF_PRESENT] += qpc() - t1 - pacing.ticks;
-@@ -3348,11 +5127,23 @@ void nv2a_d3d_flip(uint32_t surface_addr, uint32_t pitch)
+@@ -3348,11 +5161,23 @@ void nv2a_d3d_flip(uint32_t surface_addr, uint32_t pitch)
   * timeout is a safety net. The semaphore is made by the title's thread before it raises its flag. */
  static SDL_Semaphore *s_request_done;
  
@@ -27322,7 +27436,7 @@ index fffccd5f..be6e4e19 100644
  }
  
  static void request_wait(SDL_AtomicInt *flag)
-@@ -3403,6 +5194,9 @@ void nv2a_d3d_tick(void)
+@@ -3403,6 +5228,9 @@ void nv2a_d3d_tick(void)
      if (s_init_state <= 0 && !nv2a_d3d_init())
          return;
      fbw_sdl_pump();
@@ -27332,6 +27446,31 @@ index fffccd5f..be6e4e19 100644
      if (SDL_GetAtomicInt(&s_interp_req)) {
          extern int nv2a_pb_replay(float);
          if (!nv2a_pb_replay(s_interp_t) && !present_kept_image(NULL))
+diff --git a/src/video/nv2a_sdlgpu_defaults.c b/src/video/nv2a_sdlgpu_defaults.c
+new file mode 100644
+index 00000000..0ba368dc
+--- /dev/null
++++ b/src/video/nv2a_sdlgpu_defaults.c
+@@ -0,0 +1,19 @@
++/* The renderer entry points the executor's host commands reach
++ * (nv2a_pb_exec.c) that nv2a_sdlgpu.c does not implement, as no-ops, so a
++ * program that links the runtime without a title still links.
++ *
++ * In a file of its own on purpose: a title that implements these defines all
++ * three, and then the linker never takes this object from the library. */
++#include "nv2a_d3d11.h"
++
++void nv2a_d3d_world_tris(const NvD3DState *st, uint32_t seq, float depth_to_world,
++                         const float view[12], const float proj[4])
++{ (void)st; (void)seq; (void)depth_to_world; (void)view; (void)proj; }
++
++void nv2a_d3d_distance_fog(const NvD3DState *st, float depth_to_world, float far_clip,
++                           float start, float end, uint32_t argb, uint32_t flags,
++                           const float sky_fade[4])
++{ (void)st; (void)depth_to_world; (void)far_clip; (void)start; (void)end; (void)argb; (void)flags; (void)sky_fade; }
++
++void nv2a_d3d_sky_fog_ramp(uint32_t addr, uint32_t format, float row, float scale, float knee)
++{ (void)addr; (void)format; (void)row; (void)scale; (void)knee; }
 diff --git a/src/video/nv2a_shader_cache.h b/src/video/nv2a_shader_cache.h
 index b1b85c0b..ca0f979b 100644
 --- a/src/video/nv2a_shader_cache.h
@@ -29698,11 +29837,52 @@ index 22d01fdd..0255c05f 100644
      starve_case();
      switch_case();
      voice_trace_case();                      /* last: they redirect stderr */
+diff --git a/tests/apu_phys/apu_phys_test.c b/tests/apu_phys/apu_phys_test.c
+index 64540390..0a88a908 100644
+--- a/tests/apu_phys/apu_phys_test.c
++++ b/tests/apu_phys/apu_phys_test.c
+@@ -4,6 +4,8 @@
+  * refused rather than wrapped into low guest RAM (the old a & 0x03FFFFFF
+  * fallback). */
+ #include "../../src/apu/apu_core.c"
++void xa2_profile_set_enabled(int enabled) { (void)enabled; }
++void mcpx_apu_dsp_worker_stop(MCPXAPUState *d) { (void)d; }
+ #include <stdio.h>
+ 
+ #define CHECK(condition) do { if (!(condition)) { \
+diff --git a/tests/apu_vp/CMakeLists.txt b/tests/apu_vp/CMakeLists.txt
+index cf5d1619..59a6f2be 100644
+--- a/tests/apu_vp/CMakeLists.txt
++++ b/tests/apu_vp/CMakeLists.txt
+@@ -1,14 +1,12 @@
+ cmake_minimum_required(VERSION 3.20)
+ project(apu_vp_test C)
+-if(NOT WIN32)
+-    message(FATAL_ERROR "The voice-lock checks use Windows threads")
+-endif()
+ set(CMAKE_C_STANDARD 11)
+ add_subdirectory(../.. runtime)
+ # test_main.c compiles apu_vp.c itself, to reach its static helpers, and
+ # stands in for the little it uses from the rest of the APU.
+ add_executable(apu_vp_test test_main.c)
+ target_include_directories(apu_vp_test PRIVATE ../../src ../../src/apu)
++target_link_libraries(apu_vp_test PRIVATE platform)
+ target_compile_definitions(apu_vp_test PRIVATE _USE_MATH_DEFINES)
+ enable_testing()
+ add_test(NAME apu_vp COMMAND apu_vp_test)
 diff --git a/tests/apu_vp/test_main.c b/tests/apu_vp/test_main.c
-index 93c8302f..9bebef5c 100644
+index 93c8302f..11a63b8d 100644
 --- a/tests/apu_vp/test_main.c
 +++ b/tests/apu_vp/test_main.c
-@@ -185,7 +185,7 @@ static void gain_ramps_across_a_frame(void)
+@@ -12,6 +12,7 @@
+  *
+  * Run with: ctest --test-dir <build> */
+ #include "../../src/apu/apu_vp.c"
++#include "../dsp/vp_test_wake.h"
+ 
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -185,7 +186,7 @@ static void gain_ramps_across_a_frame(void)
          mixbins[20][i] = 1.0f;
  
      set_voice_reg(v, NV_PAVS_VOICE_TAR_VOLA, vola_full);
@@ -29711,7 +29891,7 @@ index 93c8302f..9bebef5c 100644
      for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
          if (mixbins[1][i] != 1.0f) {
              CHECK(0, "frame 1 sample %d is %f, expected the voice's level 1.0",
-@@ -195,7 +195,7 @@ static void gain_ramps_across_a_frame(void)
+@@ -195,7 +196,7 @@ static void gain_ramps_across_a_frame(void)
  
      memset(mixbins[1], 0, sizeof(mixbins[1]));
      set_voice_reg(v, NV_PAVS_VOICE_TAR_VOLA, vola_silent);
@@ -29818,6 +29998,72 @@ index 00000000..4bc3d2ea
 +    printf("PASS bridge span cache: exact bounds, write class, time window, epoch, in-place refresh, slot reuse\n");
 +    return 0;
 +}
+diff --git a/tests/cc.py b/tests/cc.py
+index c9aee8a6..16ee2923 100644
+--- a/tests/cc.py
++++ b/tests/cc.py
+@@ -80,7 +80,7 @@ def _driver(family, cxx):
+     base = os.environ.get("CC") or ("clang" if family == "clang" else "gcc")
+     base = os.path.basename(base)
+     if cxx:
+-        base = re.sub(r"(gcc|clang|cc)$", lambda m: _DRIVER_CXX[m.group(1)], base)
++        base = re.sub(r"(gcc|clang|cc)(-[\d.]+)?$", lambda m: _DRIVER_CXX[m.group(1)] + (m.group(2) or ""), base)
+     return base
+ 
+ 
+@@ -135,6 +135,10 @@ def compile_command(sources, output, *, includes=(), defines=(), std="c11",
+         return cmd
+ 
+     cmd += {"none": ["-w"], "normal": ["-Wall"], "high": ["-Wall", "-Wextra"]}[warnings]
++    if family == "clang":
++        cmd.append("-Wno-parentheses-equality")   # the generated code's "if ((a == b))"
++    else:
++        cmd.append("-Wno-attributes")             # recomp_types.h's never-inline functions are marked inline
+     if werror:
+         cmd.append("-Werror")
+     for n in disable_warnings:
+diff --git a/tests/cmake_sdlgpu/verify_shader_sources.cmake b/tests/cmake_sdlgpu/verify_shader_sources.cmake
+index 8d1ec907..87723db2 100644
+--- a/tests/cmake_sdlgpu/verify_shader_sources.cmake
++++ b/tests/cmake_sdlgpu/verify_shader_sources.cmake
+@@ -14,8 +14,8 @@ if(DEPTH_SOURCE)
+         endif()
+     endif()
+ else()
+-    string(FIND "${embedded}" "y16d_ps" implicit)
+-    if(NOT implicit LESS 0)
++    # The runtime's own y16d_ps is in nv2a_y16.hlsl; a caller's comes as a unit.
++    if(EXISTS "${GEN}/units/y16d.hlsl" AND NOT EXISTS "${ROOT}/src/video/shaders/sdlgpu/y16d.hlsl")
+         message(FATAL_ERROR "Unconfigured build embedded an implicit depth proxy")
+     endif()
+ endif()
+diff --git a/tests/crash_dump/CMakeLists.txt b/tests/crash_dump/CMakeLists.txt
+index 65f51438..44e8e954 100644
+--- a/tests/crash_dump/CMakeLists.txt
++++ b/tests/crash_dump/CMakeLists.txt
+@@ -1,5 +1,8 @@
+ cmake_minimum_required(VERSION 3.20)
+ project(recomp_crash_dump C)
++if(NOT WIN32)
++    message(FATAL_ERROR "The minidump writer is Windows-only")
++endif()
+ set(CMAKE_C_STANDARD 11)
+ add_executable(recomp_crash_dump test_crash_dump.c)
+ target_include_directories(recomp_crash_dump PRIVATE ../../src ../../src/kernel ../../templates/runtime ../../include)
+diff --git a/tests/d3d8_smoke/CMakeLists.txt b/tests/d3d8_smoke/CMakeLists.txt
+index fda3f6fb..db7aed30 100644
+--- a/tests/d3d8_smoke/CMakeLists.txt
++++ b/tests/d3d8_smoke/CMakeLists.txt
+@@ -57,6 +57,9 @@ if(WIN32)
+ else()
+     # POSIX: d3d8_gl.c on a real GL 3.3 core context (needs a display, e.g. WSLg).
+     # The backend is #included by the test, so it is not linked from xbox_d3d8.
++    if(NOT TARGET SDL3::SDL3)
++        include(${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/Sdl3.cmake)
++    endif()
+     find_package(PkgConfig REQUIRED)
+     pkg_check_modules(EPOXY REQUIRED epoxy)
+     add_executable(d3d8_gl_smoke test_gl.c)
 diff --git a/tests/dsp/CMakeLists.txt b/tests/dsp/CMakeLists.txt
 index c60b90ff..080308d9 100644
 --- a/tests/dsp/CMakeLists.txt
@@ -34703,6 +34949,19 @@ index 00000000..f7168f01
 +    printf("Input binding %s: %u checks passed\n", argv[1], checks);
 +    return 0;
 +}
+diff --git a/tests/input_keyboard_sdl/CMakeLists.txt b/tests/input_keyboard_sdl/CMakeLists.txt
+index ed9adf08..d88afe38 100644
+--- a/tests/input_keyboard_sdl/CMakeLists.txt
++++ b/tests/input_keyboard_sdl/CMakeLists.txt
+@@ -11,7 +11,7 @@ find_package(SDL2 REQUIRED)
+ enable_testing()
+ add_executable(input_keyboard_sdl_test test_main.c
+     ../../src/input/keyboard.c ../../src/input/keyboard_sdl.c
+-    ../../src/input/input_map.c)
++    ../../src/input/keymap_spec.c ../../src/input/input_map.c)
+ target_include_directories(input_keyboard_sdl_test PRIVATE ../../src/input ../../src)
+ target_link_libraries(input_keyboard_sdl_test PRIVATE SDL2::SDL2 m)
+ add_test(NAME input_keyboard_sdl COMMAND input_keyboard_sdl_test)
 diff --git a/tests/input_sdl_pad/CMakeLists.txt b/tests/input_sdl_pad/CMakeLists.txt
 index 651ac4ce..8f591a74 100644
 --- a/tests/input_sdl_pad/CMakeLists.txt
@@ -35038,30 +35297,81 @@ index 88bfbedc..7f265460 100644
      }
  
      xbox_kernel_shutdown();
+diff --git a/tests/kernel_directory_posix/CMakeLists.txt b/tests/kernel_directory_posix/CMakeLists.txt
+index 02217c86..16ca5c0d 100644
+--- a/tests/kernel_directory_posix/CMakeLists.txt
++++ b/tests/kernel_directory_posix/CMakeLists.txt
+@@ -8,7 +8,7 @@ set(CMAKE_C_STANDARD 11)
+ # layout or #189 prerequisite is needed to test directory-handle lifetime.
+ add_subdirectory(../../src/platform platform)
+ add_executable(kernel_directory_posix_test test_main.c
+-    ../../src/kernel/kernel_file.c ../../src/kernel/kernel_path.c)
++    ../../src/kernel/guest_write_watch.c ../../src/kernel/kernel_file.c ../../src/kernel/kernel_path.c)
+ target_include_directories(kernel_directory_posix_test PRIVATE ../../src/kernel)
+ target_link_libraries(kernel_directory_posix_test PRIVATE platform)
+ option(XBOX_DIRECTORY_ASAN "Instrument the fixture and its platform library" OFF)
+diff --git a/tests/kernel_directory_posix/test_main.c b/tests/kernel_directory_posix/test_main.c
+index 4f44ddb1..85446f7c 100644
+--- a/tests/kernel_directory_posix/test_main.c
++++ b/tests/kernel_directory_posix/test_main.c
+@@ -2,6 +2,11 @@
+  * Explicit checks execute in Release, including when NDEBUG is defined. */
+ #define _GNU_SOURCE
+ #include "kernel.h"
++/* kernel_io.c: no object handles here. */
++int xbox_CloseObjectHandle(HANDLE h) { (void)h; return 0; }
++NTSTATUS xbox_OpenSymbolicLink(const char *name, HANDLE *out) { (void)name; *out = NULL; return (NTSTATUS)0xC0000034; }
++const char *xbox_SymbolicLinkHandleTarget(HANDLE h) { (void)h; return NULL; }
++void xbox_NoteUnsupportedIoctl(const char *what, ULONG code) { (void)what; (void)code; }
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
 diff --git a/tests/kernel_dispatch/CMakeLists.txt b/tests/kernel_dispatch/CMakeLists.txt
-index 2ec4b6b5..da42e593 100644
+index 2ec4b6b5..9e31d8f1 100644
 --- a/tests/kernel_dispatch/CMakeLists.txt
 +++ b/tests/kernel_dispatch/CMakeLists.txt
-@@ -15,6 +15,18 @@ target_link_libraries(kernel-log-test PRIVATE xboxrecomp)
+@@ -2,6 +2,9 @@ cmake_minimum_required(VERSION 3.20)
+ project(kernel_dispatch_regression LANGUAGES C)
+ set(CMAKE_C_STANDARD 11)
+ set(CMAKE_C_STANDARD_REQUIRED ON)
++if(NOT WIN32)
++    add_compile_definitions(_GNU_SOURCE)   # nftw in kernel_test_host.h
++endif()
+ add_subdirectory(../.. xboxrecomp)
+ add_executable(kernel-dispatch-thread-test kernel_dispatch_thread_test.c)
+ target_include_directories(kernel-dispatch-thread-test PRIVATE ../../src/kernel)
+@@ -15,6 +18,20 @@ target_link_libraries(kernel-log-test PRIVATE xboxrecomp)
  add_executable(kernel-file-sharing-test kernel_file_sharing_test.c)
  target_include_directories(kernel-file-sharing-test PRIVATE ../../src/kernel)
  target_link_libraries(kernel-file-sharing-test PRIVATE xboxrecomp)
 +add_executable(kernel-network-contract-test kernel_network_contract_test.c)
 +target_include_directories(kernel-network-contract-test PRIVATE ../../src/kernel)
 +target_link_libraries(kernel-network-contract-test PRIVATE xboxrecomp)
-+add_executable(kernel-file-probe-test kernel_file_probe_test.c)
-+target_include_directories(kernel-file-probe-test PRIVATE ../../src/kernel)
-+target_link_libraries(kernel-file-probe-test PRIVATE xboxrecomp)
-+add_executable(kernel-file-buffering-test kernel_file_buffering_test.c)
-+target_include_directories(kernel-file-buffering-test PRIVATE ../../src/kernel)
-+target_link_libraries(kernel-file-buffering-test PRIVATE xboxrecomp)
-+add_executable(kernel-file-hitch-test kernel_file_hitch_test.c)
-+target_include_directories(kernel-file-hitch-test PRIVATE ../../src/kernel)
-+target_link_libraries(kernel-file-hitch-test PRIVATE xboxrecomp)
++if(WIN32)   # the Win32 file backend
++    add_executable(kernel-file-probe-test kernel_file_probe_test.c)
++    target_include_directories(kernel-file-probe-test PRIVATE ../../src/kernel)
++    target_link_libraries(kernel-file-probe-test PRIVATE xboxrecomp)
++    add_executable(kernel-file-buffering-test kernel_file_buffering_test.c)
++    target_include_directories(kernel-file-buffering-test PRIVATE ../../src/kernel)
++    target_link_libraries(kernel-file-buffering-test PRIVATE xboxrecomp)
++    add_executable(kernel-file-hitch-test kernel_file_hitch_test.c)
++    target_include_directories(kernel-file-hitch-test PRIVATE ../../src/kernel)
++    target_link_libraries(kernel-file-hitch-test PRIVATE xboxrecomp)
++endif()
  add_executable(kernel-cs-test kernel_cs_test.c)
  target_include_directories(kernel-cs-test PRIVATE ../../src/kernel)
  target_link_libraries(kernel-cs-test PRIVATE xboxrecomp)
-@@ -55,16 +67,35 @@ target_link_libraries(nv2a-command-fence-test PRIVATE xboxrecomp)
+@@ -32,7 +49,8 @@ target_include_directories(nv2a-fence-wait-test PRIVATE ../../src)
+ target_link_libraries(nv2a-fence-wait-test PRIVATE xboxrecomp)
+ add_executable(nv2a-pb-hitch-test nv2a_pb_hitch_test.c)
+ target_include_directories(nv2a-pb-hitch-test PRIVATE ../../src)
+-add_executable(nv2a-texaddr-test nv2a_texaddr_test.c ../../src/kernel/nv2a_flip_hold.c)
++add_executable(nv2a-texaddr-test nv2a_texaddr_test.c ../../src/kernel/nv2a_flip_hold.c
++    ../../src/video/nv2a_sdlgpu_defaults.c)
+ target_include_directories(nv2a-texaddr-test PRIVATE ../../src ../../src/kernel ../../src/video ../../src/d3d ../../src/nv2a ../../src/platform ../../src/apu)
+ if(WIN32)
+     target_link_libraries(nv2a-texaddr-test PRIVATE d3d11 dxgi dxguid d3dcompiler)
+@@ -55,16 +73,37 @@ target_link_libraries(nv2a-command-fence-test PRIVATE xboxrecomp)
  add_executable(nv2a-dma-sync-test nv2a_dma_sync_test.c)
  target_include_directories(nv2a-dma-sync-test PRIVATE ../../src/kernel)
  target_link_libraries(nv2a-dma-sync-test PRIVATE xboxrecomp)
@@ -35086,18 +35396,20 @@ index 2ec4b6b5..da42e593 100644
      add_test(NAME kernel-file-diagnostics COMMAND kernel-file-sharing-test diagnostics)
  endif()
 +add_test(NAME kernel-network-contract COMMAND kernel-network-contract-test)
-+foreach(case unset 0 1 invalid)
-+    add_test(NAME kernel-file-buffering-${case} COMMAND kernel-file-buffering-test ${case})
-+endforeach()
-+foreach(case off on cpu)
-+    add_test(NAME kernel-file-hitch-${case} COMMAND kernel-file-hitch-test ${case})
-+endforeach()
-+add_test(NAME kernel-file-probe-quiet COMMAND kernel-file-probe-test)
-+add_test(NAME kernel-file-probe-trace COMMAND kernel-file-probe-test trace)
++if(WIN32)
++    foreach(case unset 0 1 invalid)
++        add_test(NAME kernel-file-buffering-${case} COMMAND kernel-file-buffering-test ${case})
++    endforeach()
++    foreach(case off on cpu)
++        add_test(NAME kernel-file-hitch-${case} COMMAND kernel-file-hitch-test ${case})
++    endforeach()
++    add_test(NAME kernel-file-probe-quiet COMMAND kernel-file-probe-test)
++    add_test(NAME kernel-file-probe-trace COMMAND kernel-file-probe-test trace)
++endif()
  add_test(NAME kernel-cs COMMAND kernel-cs-test)
  add_test(NAME kernel-dpc-exclusion COMMAND kernel-dpc-exclusion-test)
  add_test(NAME kernel-timer-exclusion COMMAND kernel-dpc-exclusion-test timer)
-@@ -73,9 +104,16 @@ add_test(NAME kernel-interrupt-sync-irql COMMAND kernel-interrupt-sync-test)
+@@ -73,9 +112,16 @@ add_test(NAME kernel-interrupt-sync-irql COMMAND kernel-interrupt-sync-test)
  add_test(NAME kernel-interrupt-sync-exclusion COMMAND kernel-interrupt-sync-test exclusion)
  add_test(NAME kernel-interrupt-preemption COMMAND kernel-interrupt-sync-test preemption)
  set_tests_properties(kernel-interrupt-sync-irql kernel-interrupt-sync-exclusion PROPERTIES TIMEOUT 10)
@@ -35116,7 +35428,7 @@ index 2ec4b6b5..da42e593 100644
  add_test(NAME nv2a-notify-wait COMMAND nv2a-notify-wait-test)
  add_test(NAME nv2a-fence-wait COMMAND nv2a-fence-wait-test)
  add_test(NAME contig-range-cache COMMAND contig-range-cache-test)
-@@ -83,6 +121,8 @@ add_test(NAME contig-heap-ownership COMMAND contig-heap-ownership-test)
+@@ -83,6 +129,8 @@ add_test(NAME contig-heap-ownership COMMAND contig-heap-ownership-test)
  add_test(NAME reserve-heap-ownership COMMAND reserve-heap-ownership-test)
  add_test(NAME nv2a-command-fence COMMAND nv2a-command-fence-test)
  add_test(NAME nv2a-dma-sync COMMAND nv2a-dma-sync-test)
@@ -35125,7 +35437,7 @@ index 2ec4b6b5..da42e593 100644
  add_test(NAME nv2a-pb-capture COMMAND nv2a-pb-hitch-test capture "${CMAKE_CURRENT_BINARY_DIR}/pb-capture-test")
  add_test(NAME nv2a-pb-hitch-quiet COMMAND nv2a-pb-hitch-test)
  add_test(NAME nv2a-texaddr COMMAND nv2a-texaddr-test all)
-@@ -105,6 +145,7 @@ target_include_directories(kernel-dpc-queue-test PRIVATE ../../src/kernel)
+@@ -105,6 +153,7 @@ target_include_directories(kernel-dpc-queue-test PRIVATE ../../src/kernel)
  target_link_libraries(kernel-dpc-queue-test PRIVATE xboxrecomp)
  add_test(NAME kernel-dpc-cancel-capacity COMMAND kernel-dpc-queue-test capacity)
  add_test(NAME kernel-dpc-cancel-order COMMAND kernel-dpc-queue-test order)
@@ -35133,7 +35445,7 @@ index 2ec4b6b5..da42e593 100644
  
  add_executable(kernel-dpc-lower-test kernel_dpc_lower_test.c)
  target_include_directories(kernel-dpc-lower-test PRIVATE ../../src/kernel)
-@@ -122,14 +163,14 @@ add_test(NAME kernel-thread-tib-state COMMAND kernel-thread-tib-test state)
+@@ -122,14 +171,14 @@ add_test(NAME kernel-thread-tib-state COMMAND kernel-thread-tib-test state)
  add_executable(kernel-async-wait-trace-test kernel_async_wait_trace_test.c)
  target_include_directories(kernel-async-wait-trace-test PRIVATE ../../src/kernel)
  target_link_libraries(kernel-async-wait-trace-test PRIVATE xboxrecomp)
@@ -35150,7 +35462,7 @@ index 2ec4b6b5..da42e593 100644
      add_test(NAME kernel-inline-event-callers-${case} COMMAND kernel-inline-event-callers-test ${case})
      set_tests_properties(kernel-inline-event-callers-${case} PROPERTIES TIMEOUT 10)
  endforeach()
-@@ -147,3 +188,19 @@ add_test(NAME kernel-ram-statistics COMMAND ram-statistics-test)
+@@ -147,3 +196,19 @@ add_test(NAME kernel-ram-statistics COMMAND ram-statistics-test)
  add_test(NAME contig-bounded-ownership COMMAND contig-heap-ownership-test bounded)
  
  add_test(NAME kernel-cs-diagnostics COMMAND kernel-cs-test diagnostics)
@@ -35413,7 +35725,7 @@ index dd7efb09..1abb3100 100644
 +Build all targets before running CTest so the timer, DPC and thread-layout
 +regressions are included.
 diff --git a/tests/kernel_dispatch/kernel_async_wait_trace_test.c b/tests/kernel_dispatch/kernel_async_wait_trace_test.c
-index 7d80d626..f255d7ea 100644
+index 7d80d626..d7d23f0a 100644
 --- a/tests/kernel_dispatch/kernel_async_wait_trace_test.c
 +++ b/tests/kernel_dispatch/kernel_async_wait_trace_test.c
 @@ -23,7 +23,7 @@ static void invoke(unsigned ordinal, uint32_t object, uint32_t expected, DWORD e
@@ -35480,20 +35792,19 @@ index 7d80d626..f255d7ea 100644
      {
          int type;
          HANDLE guest_event = ke_guest_event(0x22000, &type);
-@@ -121,15 +126,12 @@ int main(int argc, char **argv) {
+@@ -121,15 +126,11 @@ int main(int argc, char **argv) {
      /* Polling uses its own budget; later failures still produce 64 records. */
      CHECK(occurrences(output, "[ASYNC_WAIT]") == (tracing ? 3 * (32 + 64) : 0));
      if (tracing) {
 -        CHECK(strstr(output, "caller=00010010"));
 -        CHECK(strstr(output, "esi=00030000 esi_read=1 esi_words=11220000,11220001,11220002,11220003"));
 +        CHECK(strstr(output, "caller=0035C7F1"));
-+        CHECK(strstr(output, "request_callback=0035C33A request_context=00022000"));
++        CHECK(strstr(output, "esi_read=1 esi_words=00001020,00000103,0035C33A,00022000"));
          CHECK(strstr(output, "status=00000102"));
          CHECK(strstr(output, "requested=00050000") && strstr(output, "header_read=0"));
 -        CHECK(strstr(output, "esi=00050000 esi_read=0"));
 -        CHECK(strstr(output, "ebx=00030000 ebx_read=1 ebx_words=11220000,11220001,11220002,11220003"));
 -        CHECK(strstr(output, "ebx=33445566 ebx_read=0"));
-+        CHECK(strstr(output, "request_read=1 request_status=00000103"));
          CHECK(strstr(output, "stack_read=0"));
 -        CHECK(strstr(output, "kind=unknown_object"));
          if (inline_events) CHECK(strstr(output, "kind=inline_kevent"));
@@ -36372,10 +36683,25 @@ index 4dbe8cf9..9ad9ea38 100644
      if (!ok) fprintf(stderr, "FAIL: malformed guest name inherited an unrelated host open error:\n%s", output);
      return ok;
 diff --git a/tests/kernel_dispatch/kernel_inline_event_callers_test.c b/tests/kernel_dispatch/kernel_inline_event_callers_test.c
-index a658d4c3..059322db 100644
+index a658d4c3..24766a0b 100644
 --- a/tests/kernel_dispatch/kernel_inline_event_callers_test.c
 +++ b/tests/kernel_dispatch/kernel_inline_event_callers_test.c
-@@ -231,6 +231,38 @@ static void check_scope(void)
+@@ -54,6 +54,14 @@ static uint32_t wait_event(uint32_t object, uint32_t caller, uint32_t timeout)
+     return invoke(159, caller, args, 5);
+ }
+ 
++/* A protection change ends what the bridge remembers of a region. */
++static BOOL protect_host(LPVOID address, SIZE_T size, DWORD protection, PDWORD old)
++{
++    BOOL ok = VirtualProtect(address, size, protection, old);
++    xbox_vm_epoch_bump();
++    return ok;
++}
++#define VirtualProtect protect_host
+ static void prepare_event(uint32_t object, unsigned type, unsigned signaled)
+ {
+     /* Only Type and Size identify the event; use deliberately arbitrary
+@@ -231,6 +239,38 @@ static void check_scope(void)
      CHECK(shadow_count() == slots);
  }
  
@@ -36414,7 +36740,7 @@ index a658d4c3..059322db 100644
  static void check_invalid(void)
  {
      int type = -1;
-@@ -328,7 +360,7 @@ int main(int argc, char **argv)
+@@ -328,7 +368,7 @@ int main(int argc, char **argv)
  {
      CHECK(argc == 2);
      _putenv_s("RECOMP_TITLE_KEVENTS", "0"); _putenv_s("RECOMP_ASYNC_WAIT_TRACE", "0");
@@ -36423,7 +36749,7 @@ index a658d4c3..059322db 100644
      _putenv_s("RECOMP_GUEST_LOCK", "0");
      memory = VirtualAlloc(NULL, 0x100000, MEM_RESERVE, PAGE_NOACCESS);
      CHECK(memory && VirtualAlloc(memory, 0x40000, MEM_COMMIT, PAGE_READWRITE) == memory);
-@@ -346,6 +378,7 @@ int main(int argc, char **argv)
+@@ -346,6 +386,7 @@ int main(int argc, char **argv)
      else if (!strcmp(argv[1], "cancel")) check_cancel();
      else if (!strcmp(argv[1], "negative")) check_negative();
      else if (!strcmp(argv[1], "scope")) check_scope();
@@ -36433,10 +36759,10 @@ index a658d4c3..059322db 100644
      else if (!strcmp(argv[1], "capacity")) check_capacity();
 diff --git a/tests/kernel_dispatch/kernel_interrupt_preemption_test.c b/tests/kernel_dispatch/kernel_interrupt_preemption_test.c
 new file mode 100644
-index 00000000..1abaca0d
+index 00000000..ce4c0e34
 --- /dev/null
 +++ b/tests/kernel_dispatch/kernel_interrupt_preemption_test.c
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,163 @@
 +/* Exercise real ISR dispatch and deferred-work claiming while a guest waits
 + * at DISPATCH_LEVEL for a device's completion, as DirectSound does. */
 +#include "../../src/kernel/kernel_bridge.c"
@@ -36470,7 +36796,8 @@ index 00000000..1abaca0d
 +    CHECK(SetEvent(voice_stopped));
 +    if (nested_dpc) {
 +        uint32_t before = g_esp;
-+        kernel_drain_dpcs();
++        int ran;
++        kernel_drain_dpcs(&ran);
 +        CHECK(g_esp == before);
 +        CHECK(BRIDGE_MEM8(g_fs_base + 0x24) == 16);
 +    }
@@ -36497,7 +36824,7 @@ index 00000000..1abaca0d
 +    g_esp = 0x80000;
 +    g_fs_base = 0x18000;
 +    CHECK(SetEvent(worker_started));
-+    CHECK(kernel_raise_interrupt(VECTOR) == 1);
++    CHECK(kernel_call_isr(VECTOR) == 1);
 +    CHECK(g_esp == 0x80000);
 +    CHECK(BRIDGE_MEM8(g_fs_base + 0x24) == PASSIVE_LEVEL);
 +    return 0;
@@ -37274,10 +37601,26 @@ index 00000000..d09ca8d9
 +    return 0;
 +}
 diff --git a/tests/kernel_dispatch/nv2a_texaddr_test.c b/tests/kernel_dispatch/nv2a_texaddr_test.c
-index 97c19755..15b63b8e 100644
+index 97c19755..1e088bae 100644
 --- a/tests/kernel_dispatch/nv2a_texaddr_test.c
 +++ b/tests/kernel_dispatch/nv2a_texaddr_test.c
-@@ -74,6 +74,8 @@ void nv2a_d3d_flip_present(uint32_t surface_addr, uint32_t pitch, int show)
+@@ -38,6 +38,7 @@ void xbox_Nv2aNop(uint32_t param) { (void)param; native_nops++; }
+ void nv2a_vsh_set_load_slot(uint32_t slot) { (void)slot; STUB_HIT("nv2a_vsh_set_load_slot"); }
+ void nv2a_vsh_program_word(uint32_t word) { (void)word; STUB_HIT("nv2a_vsh_program_word"); }
+ void nv2a_vsh_set_start_slot(uint32_t slot) { (void)slot; STUB_HIT("nv2a_vsh_set_start_slot"); }
++void nv2a_vsh_constant_words(const uint32_t *words, uint32_t n) { (void)words; (void)n; STUB_HIT("nv2a_vsh_constant_words"); }
+ void nv2a_vsh_set_constant_load(uint32_t index) { (void)index; STUB_HIT("nv2a_vsh_set_constant_load"); }
+ void nv2a_vsh_constant_word(uint32_t word) { (void)word; }
+ static uint32_t test_vsh_state;
+@@ -60,6 +61,7 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
+                       uint32_t lo, uint32_t hi, const float (*pos)[4])
+ { (void)st; (void)topology; (void)attr; (void)def; (void)program; (void)idx; (void)ni;
+   (void)lo; (void)hi; (void)pos; STUB_HIT("nv2a_d3d_draw_ub"); }
++void nv2a_d3d_hold_frame(void) { STUB_HIT("nv2a_d3d_hold_frame"); }
+ int nv2a_d3d_widescreen(void) { STUB_HIT("nv2a_d3d_widescreen"); return 0; }
+ int nv2a_d3d_init(void) { return 1; }
+ static uint32_t replay_observed_color;
+@@ -74,6 +76,8 @@ void nv2a_d3d_flip_present(uint32_t surface_addr, uint32_t pitch, int show)
  void nv2a_d3d_zpass_enable(int on) { (void)on; STUB_HIT("nv2a_d3d_zpass_enable"); }
  void nv2a_d3d_zpass_clear(void) { STUB_HIT("nv2a_d3d_zpass_clear"); }
  uint32_t nv2a_d3d_zpass_read(void) { STUB_HIT("nv2a_d3d_zpass_read"); return 0; }
@@ -37288,10 +37631,10 @@ index 97c19755..15b63b8e 100644
  void xbox_FramebufferWindowStart(void) { STUB_HIT("xbox_FramebufferWindowStart"); }
 diff --git a/tests/kernel_dispatch/nv2a_wbc_wait_test.c b/tests/kernel_dispatch/nv2a_wbc_wait_test.c
 new file mode 100644
-index 00000000..a034d20b
+index 00000000..6772c24e
 --- /dev/null
 +++ b/tests/kernel_dispatch/nv2a_wbc_wait_test.c
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,152 @@
 +/* Real WBC publication/wait code; no GPU or title data is required. */
 +#include "kernel.h"
 +#include "xbox_memory_layout.h"
@@ -37301,6 +37644,13 @@ index 00000000..a034d20b
 +
 +void *recomp_lookup(ULONG address) { (void)address; abort(); }
 +void *recomp_lookup_manual(ULONG address) { (void)address; abort(); }
++
++/* One acknowledgement pass with no flip held. */
++static void nv2a_ack_status(void *registers)
++{
++    (void)registers;
++    nv2a_ack_busy_bits(0);
++}
 +
 +#define CHECK(x) do { if (!(x)) { \
 +    fprintf(stderr, "line %d: %s\n", __LINE__, #x); ExitProcess(1); \
@@ -37437,6 +37787,121 @@ index 00000000..a034d20b
 +         "check-to-wait race, spurious/stop wakes, fallback and inactive/self guards");
 +    return 0;
 +}
+diff --git a/tests/kernel_fatx_overwrite/test_main.c b/tests/kernel_fatx_overwrite/test_main.c
+index f2ad34ea..14a909ec 100644
+--- a/tests/kernel_fatx_overwrite/test_main.c
++++ b/tests/kernel_fatx_overwrite/test_main.c
+@@ -266,8 +266,8 @@ static void test_dir_search(void)
+     check(fresh == SEARCHES, "each new search starts in its own directory", d);
+ }
+ 
+-/* Where Partition1's UDATA and TDATA go: RECOMP_SAVE_DIR, the save dir, or
+- * the game dir when saves are only there. */
++/* Where Partition1's UDATA and TDATA go: RECOMP_SAVE_DIR, a supplied save
++ * dir, or the game dir when neither is given. */
+ static void test_save_dir(const char *root)
+ {
+     char game[600], save[600], ov[600], p[700], want[700];
+@@ -288,14 +288,20 @@ static void test_save_dir(const char *root)
+ 
+     set_env("RECOMP_SAVE_DIR", NULL);
+     snprintf(p, sizeof p, "%s" SEP_S "TDATA", game);
+-    make_dir(p);                   /* saves only in the game dir */
++    make_dir(p);                   /* does not outrank a supplied save dir */
+     xbox_path_init(game, save);
+     snprintf(want, sizeof want, "%s" SEP_S "UDATA" SEP_S "x", save);
+     check_maps("\\Device\\Harddisk0\\Partition1\\UDATA\\x", want,
+                "unset: UDATA\\x goes under the save dir");
++    snprintf(want, sizeof want, "%s" SEP_S "TDATA" SEP_S "y", save);
++    check_maps("\\Device\\Harddisk0\\Partition1\\TDATA\\y", want,
++               "unset: TDATA\\y goes under the save dir");
++    set_env("RECOMP_DATA_DIR", save);
++    xbox_path_init(game, NULL);
++    set_env("RECOMP_DATA_DIR", NULL);
+     snprintf(want, sizeof want, "%s" SEP_S "TDATA" SEP_S "y", game);
+     check_maps("\\Device\\Harddisk0\\Partition1\\TDATA\\y", want,
+-               "TDATA only in the game dir stays there");
++               "no save dir: TDATA stays in the game dir");
+     snprintf(want, sizeof want, "%s" SEP_S "UDATAx" SEP_S "z", game);
+     check_maps("\\Device\\Harddisk0\\Partition1\\UDATAx\\z", want,
+                "UDATAx is not UDATA");
+diff --git a/tests/kernel_io_mapping/test_main.c b/tests/kernel_io_mapping/test_main.c
+index 71d388c8..a25542a7 100644
+--- a/tests/kernel_io_mapping/test_main.c
++++ b/tests/kernel_io_mapping/test_main.c
+@@ -1,5 +1,6 @@
+ #include "kernel.h"
+ #include "xbox_memory_layout.h"
++#include "bridge_span_cache.h"
+ #include "../../src/usb/ohci.h"
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -29,6 +30,16 @@ static uint32_t guest(const void *p) { return (uint32_t)((uintptr_t)p - xbox_Get
+ /* The old offset bridge dereferenced a split 64-bit LARGE_INTEGER directly;
+  * keep that regression isolated so its historical host fault is a test failure
+  * rather than taking down the entire mapping suite. */
++/* The guest's own protection changes end what the bridge remembers of a
++ * region; the test makes them on the host side. */
++static BOOL protect_host(LPVOID address, SIZE_T size, DWORD protection, PDWORD old)
++{
++    BOOL ok = VirtualProtect(address, size, protection, old);
++    xbox_vm_epoch_bump();
++    return ok;
++}
++#define VirtualProtect protect_host
++
+ static int io_rejects_bad_guest_pointer(guest_fn io_file, uint32_t *stack,
+                                         uint32_t stack_va, uint32_t ios_va,
+                                         uint32_t buffer_va, uint32_t offset_va)
+diff --git a/tests/kernel_object_paths/CMakeLists.txt b/tests/kernel_object_paths/CMakeLists.txt
+index bcf44d20..af1abe43 100644
+--- a/tests/kernel_object_paths/CMakeLists.txt
++++ b/tests/kernel_object_paths/CMakeLists.txt
+@@ -1,6 +1,9 @@
+ cmake_minimum_required(VERSION 3.20)
+ project(kernel_object_paths_test C)
+ set(CMAKE_C_STANDARD 11)
++if(NOT WIN32)
++    add_compile_definitions(_GNU_SOURCE)   # nftw in kernel_test_host.h
++endif()
+ add_subdirectory(../.. runtime)
+ add_executable(kernel_object_paths_test test_main.c)
+ target_include_directories(kernel_object_paths_test PRIVATE ../../src/kernel)
+diff --git a/tests/kernel_path/test_main.c b/tests/kernel_path/test_main.c
+index ffedd66d..3929bc4b 100644
+--- a/tests/kernel_path/test_main.c
++++ b/tests/kernel_path/test_main.c
+@@ -220,8 +220,8 @@ static void test_default_root(void)
+     }
+ }
+ 
+-/* Saves only in the game dir stay there (a build before the UDATA/TDATA
+- * rules put them there); the cache never does, even with a CACHE left in
++/* With no save dir supplied, saves stay in the game dir, where the shipped
++ * game keeps them; the cache never does, even with a CACHE left in
+  * the game dir by such a build. */
+ static void test_legacy_saves(void)
+ {
+@@ -235,14 +235,16 @@ static void test_legacy_saves(void)
+     make_dir(dir);
+     snprintf(dir, sizeof dir, "%s" SEP "CACHE", g_game);
+     make_dir(dir);
+-    xbox_path_init(g_game, g_save);
++    set_env("RECOMP_DATA_DIR", g_save);
++    xbox_path_init(g_game, NULL);
++    set_env("RECOMP_DATA_DIR", NULL);
+ 
+     snprintf(want, sizeof want, "%s" SEP "UDATA" SEP "4541005b", g_game);
+     expect("\\Device\\Harddisk0\\Partition1\\UDATA\\4541005b", want,
+-           "UDATA only in the game dir stays there");
++           "no save dir: UDATA stays in the game dir");
+     snprintf(want, sizeof want, "%s" SEP "TDATA" SEP "4541005b", g_game);
+     expect("\\Device\\Harddisk0\\Partition1\\TDATA\\4541005b", want,
+-           "TDATA only in the game dir stays there");
++           "no save dir: TDATA stays in the game dir");
+     snprintf(want, sizeof want, "%s" SEP "TitleCache" SEP "LocalCache08.bin", g_save);
+     expect("\\Device\\Harddisk0\\Partition1\\CACHE\\LocalCache08.bin", want,
+            "CACHE still goes to <save>/TitleCache");
 diff --git a/tests/kernel_save_paths/CMakeLists.txt b/tests/kernel_save_paths/CMakeLists.txt
 new file mode 100644
 index 00000000..944865e2
@@ -37640,8 +38105,43 @@ index 00000000..ceb7011b
 +    puts("PASS: explicit and default save routing, mounted U:/T:, asset paths, and legacy profile preservation");
 +    return 0;
 +}
+diff --git a/tests/kernel_test_host.h b/tests/kernel_test_host.h
+index 8876eb50..6ba43a77 100644
+--- a/tests/kernel_test_host.h
++++ b/tests/kernel_test_host.h
+@@ -44,6 +44,7 @@ static inline BOOL xt_path_exists(const char *path)
+ 
+ #include <dirent.h>
+ #include <ftw.h>
++#include <sys/resource.h>
+ #include <strings.h>
+ #include <sys/stat.h>
+ #include <sys/types.h>
+@@ -98,6 +99,22 @@ static int xt_remove_entry(const char *path, const struct stat *st, int flag,
+ #define FTW_DEPTH 2
+ #endif
+ 
++/* CPU time only; the start and exit times stay zero. */
++static inline BOOL GetProcessTimes(HANDLE process, FILETIME *created, FILETIME *exited,
++                                   FILETIME *kernel, FILETIME *user)
++{
++    struct rusage usage;
++    ULONGLONG k, u;
++    (void)process;
++    if (getrusage(RUSAGE_SELF, &usage)) return FALSE;
++    k = (ULONGLONG)usage.ru_stime.tv_sec * 10000000u + (ULONGLONG)usage.ru_stime.tv_usec * 10u;
++    u = (ULONGLONG)usage.ru_utime.tv_sec * 10000000u + (ULONGLONG)usage.ru_utime.tv_usec * 10u;
++    memset(created, 0, sizeof *created); memset(exited, 0, sizeof *exited);
++    kernel->dwLowDateTime = (DWORD)k; kernel->dwHighDateTime = (DWORD)(k >> 32);
++    user->dwLowDateTime = (DWORD)u; user->dwHighDateTime = (DWORD)(u >> 32);
++    return TRUE;
++}
++
+ static inline void xt_remove_tree(const char *dir)
+ {
+     nftw(dir, xt_remove_entry, 16, FTW_DEPTH | FTW_PHYS);
 diff --git a/tests/keymap/keymap_test.c b/tests/keymap/keymap_test.c
-index f3fce8d4..185806f2 100644
+index f3fce8d4..499f02f7 100644
 --- a/tests/keymap/keymap_test.c
 +++ b/tests/keymap/keymap_test.c
 @@ -18,6 +18,7 @@ static ULONGLONG click_clock(void) { return test_ticks; }
@@ -37652,6 +38152,80 @@ index f3fce8d4..185806f2 100644
  int xbox_FramebufferHostInputCaptured(void) { return 0; }
  void xbox_FramebufferSetMousePressHandler(int (*handler)(float, float)) { (void)handler; }
  static int menu_flag, hook_calls;
+@@ -100,25 +101,25 @@ int main(int argc, char **argv)
+     set_env("RECOMP_KEYBOARD", "1");
+     xbox_InputSetMenuProbe(probe_menu);
+     press('W', 1); press(VK_RBUTTON, 1); press('Z', 1); press(VK_RETURN, 1); press('A', 1); press('C', 1);
+-    keyboard_pad(&s);
++    keyboard_pad(0, &s);
+     if (s.Gamepad.bAnalogButtons[XBOX_BUTTON_A] != 255) { puts("FAIL: A not on W"); return 1; }
+     if (s.Gamepad.sThumbRX != -32767) { puts("FAIL: RX- not on right mouse"); return 2; }
+     if (s.Gamepad.sThumbLX != -32767) { puts("FAIL: LX- not on A"); return 3; }
+     if (s.Gamepad.bAnalogButtons[XBOX_BUTTON_X] != 255) { puts("FAIL: X lost its default C"); return 4; }
+     if (s.Gamepad.wButtons & XBOX_GAMEPAD_START) { puts("FAIL: START:0 still bound"); return 5; }
+     press('W', 0);
+-    keyboard_pad(&s);
++    keyboard_pad(0, &s);
+     if (s.Gamepad.bAnalogButtons[XBOX_BUTTON_A]) { puts("FAIL: A still on Z"); return 6; }
+     /* Menu keys: A is d-pad left (not X), a left click is A, only in menus. */
+     xbox_InputKeysClear();
+     press('A', 1); press(VK_LBUTTON, 1);
+     menu_flag = 1;
+-    keyboard_pad(&s);
++    keyboard_pad(0, &s);
+     if (!(s.Gamepad.wButtons & XBOX_GAMEPAD_DPAD_LEFT)) { puts("FAIL: A is not left in a menu"); return 7; }
+     if (s.Gamepad.sThumbLX) { puts("FAIL: A still moves the stick in a menu"); return 8; }
+     if (s.Gamepad.bAnalogButtons[XBOX_BUTTON_A] != 255) { puts("FAIL: left click is not A in a menu"); return 9; }
+     menu_flag = 0;
+-    keyboard_pad(&s);
++    keyboard_pad(0, &s);
+     if (s.Gamepad.wButtons & XBOX_GAMEPAD_DPAD_LEFT) { puts("FAIL: menu keys outside a menu"); return 10; }
+     if (s.Gamepad.sThumbLX != -32767) { puts("FAIL: A lost its binding outside a menu"); return 11; }
+     /* RECOMP_PADMAP: shoulders swapped, A on the right trigger, Start on A. */
+@@ -137,17 +138,17 @@ int main(int argc, char **argv)
+     /* The title's hook runs on every read and sees the menu state. */
+     xbox_InputKeysClear();
+     menu_flag = 0;
+-    keyboard_pad(&s);
++    keyboard_pad(0, &s);
+     if (hook_calls) { puts("FAIL: hook called before it was set"); return 16; }
+     xbox_InputSetKeyboardHook(hook);
+     press('R', 1);
+-    keyboard_pad(&s);
++    keyboard_pad(0, &s);
+     if (hook_calls != 1 || hook_menu || s.Gamepad.bAnalogButtons[XBOX_BUTTON_B] != 255) { puts("FAIL: hook outside a menu"); return 17; }
+     menu_flag = 1;
+-    keyboard_pad(&s);
++    keyboard_pad(0, &s);
+     if (hook_calls != 2 || !hook_menu) { puts("FAIL: hook not told about the menu"); return 18; }
+     xbox_InputSetKeyboardHook(NULL);
+-    keyboard_pad(&s);
++    keyboard_pad(0, &s);
+     if (hook_calls != 2 || s.Gamepad.bAnalogButtons[XBOX_BUTTON_B]) { puts("FAIL: hook still set"); return 19; }
+     puts("PASS: RECOMP_KEYMAP rebinds keys and mouse buttons; menu keys only in menus; RECOMP_PADMAP remaps the pad; the keyboard hook runs last");
+     return 0;
+diff --git a/tests/memory_layout_posix/test_main.c b/tests/memory_layout_posix/test_main.c
+index cfab6c08..b69ac89c 100644
+--- a/tests/memory_layout_posix/test_main.c
++++ b/tests/memory_layout_posix/test_main.c
+@@ -322,6 +322,7 @@ int main(int argc, char **argv)
+      * keeps the old addresses; a large one (the synthetic section is grown
+      * to end at 0x009B68C0, as BSS) moves all of it above the image.
+      */
++#ifdef XBOX_REGION_MIN
+     {
+         BOOL small = xbox_MemoryLayoutInit(xbe, n);
+         check(small && g_xbox_region_base == XBOX_REGION_MIN,
+@@ -360,6 +361,9 @@ int main(int argc, char **argv)
+         }
+         free(big);
+     }
++#else
++    puts("  SKIP: this runtime keeps the region at a fixed address");
++#endif
+ 
+     printf("\n%d failure(s)\n", failures);
+     free(xbe);
 diff --git a/tests/memory_regressions/CMakeLists.txt b/tests/memory_regressions/CMakeLists.txt
 index ad0f01d3..1bcbacb0 100644
 --- a/tests/memory_regressions/CMakeLists.txt
@@ -37846,6 +38420,23 @@ index d18691db..76b60aa3 100644
  
      check(*G(XBOX_FS_BASE + 0x28) == 0,
            "loader does not install an application context chain", NULL);
+diff --git a/tests/mmio_decode/test_main.c b/tests/mmio_decode/test_main.c
+index a379d32d..3702ce71 100644
+--- a/tests/mmio_decode/test_main.c
++++ b/tests/mmio_decode/test_main.c
+@@ -15,7 +15,12 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <stdint.h>
++#ifdef _WIN32
+ #include <windows.h>
++#else
++#include "win32_compat.h"
++typedef uint64_t DWORD64;
++#endif
+ 
+ #include "mmio_decode.h"
+ 
 diff --git a/tests/net/CMakeLists.txt b/tests/net/CMakeLists.txt
 index f6d021ee..7a4196a3 100644
 --- a/tests/net/CMakeLists.txt
@@ -38579,10 +39170,10 @@ index 00000000..0eca7ed6
 +    return 0;
 +}
 diff --git a/tests/net/nvnet_ring_test.c b/tests/net/nvnet_ring_test.c
-index 2e2d3a2e..7fbd0e9a 100644
+index 2e2d3a2e..eb22be30 100644
 --- a/tests/net/nvnet_ring_test.c
 +++ b/tests/net/nvnet_ring_test.c
-@@ -2,11 +2,12 @@
+@@ -2,12 +2,14 @@
   * pointer outside its ring stops that ring: nothing is transferred and the
   * pointer is left as the driver wrote it, rather than reset to the base. The
   * legitimate wrap past the last descriptor still happens. */
@@ -38595,9 +39186,11 @@ index 2e2d3a2e..7fbd0e9a 100644
 -/* nvnet.c has its own static accept() (the NIC), which Winsock also declares. */
 -#define accept nic_accept
  #include "../../src/net/nvnet.c"
++volatile LONG xbox_PhyLinkUp = 1;   /* kernel_xbox.c's link state */
  #include <stdio.h>
  
-@@ -43,7 +44,7 @@ void net_backend_send(const uint8_t *frame, uint32_t len)
+ #define CHECK(condition) do { if (!(condition)) { \
+@@ -43,7 +45,7 @@ void net_backend_send(const uint8_t *frame, uint32_t len)
  /* nvnet.c is compiled whole, so its other entry points must still link. The
   * ring path never reaches these: each stub aborts if it is called, so an
   * unexpected call fails the test. The register globals are data the test never
@@ -38606,7 +39199,7 @@ index 2e2d3a2e..7fbd0e9a 100644
  static void unexpected_call(const char *name)
  {
      fprintf(stderr, "nvnet_ring_test: unexpected call to %s\n", name);
-@@ -54,6 +55,8 @@ uint32_t net_backend_peek(uint8_t *buf, uint32_t cap)
+@@ -54,6 +56,8 @@ uint32_t net_backend_peek(uint8_t *buf, uint32_t cap)
  { (void)buf; (void)cap; unexpected_call("net_backend_peek"); return 0; }
  void net_backend_pop(void) { unexpected_call("net_backend_pop"); }
  void net_backend_wait(unsigned ms) { (void)ms; unexpected_call("net_backend_wait"); }
@@ -38615,7 +39208,7 @@ index 2e2d3a2e..7fbd0e9a 100644
  recomp_func_t recomp_lookup(uint32_t xbox_va) { (void)xbox_va; unexpected_call("recomp_lookup"); return NULL; }
  uint32_t xbox_AllocThreadTib(void) { unexpected_call("xbox_AllocThreadTib"); return 0; }
  uint32_t xbox_GetConnectedInterrupt(uint32_t vector) { (void)vector; unexpected_call("xbox_GetConnectedInterrupt"); return 0; }
-@@ -61,7 +64,9 @@ int xbox_IrqlEnterInterrupt(int level) { (void)level; unexpected_call("xbox_Irql
+@@ -61,7 +65,9 @@ int xbox_IrqlEnterInterrupt(int level) { (void)level; unexpected_call("xbox_Irql
  void xbox_IrqlLeaveInterrupt(int saved) { (void)saved; unexpected_call("xbox_IrqlLeaveInterrupt"); }
  int xbox_worker_stack_alloc(void) { unexpected_call("xbox_worker_stack_alloc"); return -1; }
  void xbox_worker_stack_free(int slot) { (void)slot; unexpected_call("xbox_worker_stack_free"); }
@@ -38625,7 +39218,7 @@ index 2e2d3a2e..7fbd0e9a 100644
  
  static void desc_put(uint32_t at, uint32_t buf, uint16_t len, uint16_t flags)
  {
-@@ -155,9 +160,87 @@ int main(void)
+@@ -155,9 +161,87 @@ int main(void)
      CHECK(!memcmp(sent_frame, guest + 0x2200, sizeof(sent_frame)));
      CHECK(!(desc_flags(0x1100) & NV_TX_VALID));
      CHECK(bus_ptr(RAM_ID_BASE + sizeof(guest) - 4, 8) == NULL);
@@ -38719,12 +39312,15 @@ index 2e2d3a2e..7fbd0e9a 100644
 -uint32_t g_xbox_worker_stack_base;
 diff --git a/tests/nv2a_arl/CMakeLists.txt b/tests/nv2a_arl/CMakeLists.txt
 new file mode 100644
-index 00000000..94b823e7
+index 00000000..2ef8d580
 --- /dev/null
 +++ b/tests/nv2a_arl/CMakeLists.txt
-@@ -0,0 +1,8 @@
+@@ -0,0 +1,11 @@
 +cmake_minimum_required(VERSION 3.20)
 +project(nv2a_arl_regression C)
++if(NOT WIN32)
++    message(FATAL_ERROR "The ARL comparison requires Windows/D3D11.")
++endif()
 +enable_testing()
 +add_executable(nv2a-arl-test test_arl.c ../../src/kernel/nv2a_vsh_interp.c)
 +target_include_directories(nv2a-arl-test PRIVATE ../../src ../../src/kernel)
@@ -39666,16 +40262,19 @@ index e5cf8b86..fd44da2e 100644
          out = make_texture(64, 64, 1, 0, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, USAGE_TARGET);
 diff --git a/tests/nv2a_black_frame/CMakeLists.txt b/tests/nv2a_black_frame/CMakeLists.txt
 new file mode 100644
-index 00000000..a51400ac
+index 00000000..b6345814
 --- /dev/null
 +++ b/tests/nv2a_black_frame/CMakeLists.txt
-@@ -0,0 +1,7 @@
+@@ -0,0 +1,10 @@
 +cmake_minimum_required(VERSION 3.20)
 +project(nv2a_black_frame C)
 +enable_testing()
 +add_executable(nv2a_black_frame test_black_frame.c)
 +target_include_directories(nv2a_black_frame PRIVATE ../../src/video)
 +target_compile_definitions(nv2a_black_frame PRIVATE _CRT_SECURE_NO_WARNINGS)
++if(NOT WIN32)
++    target_link_libraries(nv2a_black_frame PRIVATE m)
++endif()
 +add_test(NAME nv2a_black_frame COMMAND nv2a_black_frame)
 diff --git a/tests/nv2a_black_frame/test_black_frame.c b/tests/nv2a_black_frame/test_black_frame.c
 new file mode 100644
@@ -40598,10 +41197,17 @@ index 00000000..f68ee985
 +    return fails != 0;
 +}
 diff --git a/tests/nv2a_exec_stubs.c b/tests/nv2a_exec_stubs.c
-index b3c6af1f..be5cbd51 100644
+index b3c6af1f..bc717e00 100644
 --- a/tests/nv2a_exec_stubs.c
 +++ b/tests/nv2a_exec_stubs.c
-@@ -17,6 +17,8 @@ void nv2a_d3d_flip_present(uint32_t va, uint32_t pitch, int now) { (void)va; (vo
+@@ -14,9 +14,15 @@ void nv2a_d3d_clear(const void *st, uint32_t flags, uint32_t color, uint32_t zst
+ { (void)st; (void)flags; (void)color; (void)zstencil; (void)x0; (void)y0; (void)x1; (void)y1; }
+ void nv2a_d3d_draw_ub(void) {}
+ void nv2a_d3d_flip_present(uint32_t va, uint32_t pitch, int now) { (void)va; (void)pitch; (void)now; }
++void nv2a_d3d_hold_frame(void) {}
++void nv2a_d3d_world_tris(void) {}
++void nv2a_d3d_distance_fog(void) {}
++void nv2a_d3d_sky_fog_ramp(void) {}
  void nv2a_d3d_zpass_enable(int on) { (void)on; }
  void nv2a_d3d_zpass_clear(void) {}
  uint32_t nv2a_d3d_zpass_read(void) { return 0; }
@@ -40610,6 +41216,19 @@ index b3c6af1f..be5cbd51 100644
  
  int xbox_ContiguousRangeAllocated(uint32_t physical_offset, uint32_t size)
  { (void)physical_offset; (void)size; return 1; }
+diff --git a/tests/nv2a_ffp_backend/CMakeLists.txt b/tests/nv2a_ffp_backend/CMakeLists.txt
+index c8d5206c..58204bca 100644
+--- a/tests/nv2a_ffp_backend/CMakeLists.txt
++++ b/tests/nv2a_ffp_backend/CMakeLists.txt
+@@ -11,6 +11,7 @@ target_include_directories(nv2a-ffp-backend-test PRIVATE ../../src/kernel ../../
+ if(MSVC)
+     target_compile_definitions(nv2a-ffp-backend-test PRIVATE _CRT_SECURE_NO_WARNINGS)
+ elseif(NOT WIN32)
+-    target_link_libraries(nv2a-ffp-backend-test PRIVATE m pthread)
++    add_subdirectory(../../src/platform platform)   # GetTickCount, Interlocked*
++    target_link_libraries(nv2a-ffp-backend-test PRIVATE platform m pthread)
+ endif()
+ add_test(NAME nv2a-ffp-backend COMMAND nv2a-ffp-backend-test)
 diff --git a/tests/nv2a_graphics_quality/CMakeLists.txt b/tests/nv2a_graphics_quality/CMakeLists.txt
 index 4a51548d..bebe373f 100644
 --- a/tests/nv2a_graphics_quality/CMakeLists.txt
@@ -41353,6 +41972,26 @@ index 0c1e98e7..16127853 100644
      else CHECK(0);
      return 0;
  }
+diff --git a/tests/nv2a_graphics_quality/test_graphics_quality_sdlgpu.c b/tests/nv2a_graphics_quality/test_graphics_quality_sdlgpu.c
+index e7bd1afe..f0e0b302 100644
+--- a/tests/nv2a_graphics_quality/test_graphics_quality_sdlgpu.c
++++ b/tests/nv2a_graphics_quality/test_graphics_quality_sdlgpu.c
+@@ -428,7 +428,14 @@ int main(int argc, char **argv)
+     if (!strcmp(argv[1], "panorama")) return test_panorama();
+     if (!strcmp(argv[1], "constant_tap")) return test_constant_tap();
+     if (!strcmp(argv[1], "gates")) return test_gates();
+-    if (!strcmp(argv[1], "depth")) return test_depth();
++    if (!strcmp(argv[1], "depth")) {
++#ifdef XBOXRECOMP_DEPTH_VIEW_SHADER
++        return test_depth();
++#else
++        puts("SKIP: no port depth-view shader (XBOXRECOMP_NV2A_SHADER_DIR)");
++        return 0;
++#endif
++    }
+     CHECK(0);
+     return 1;
+ }
 diff --git a/tests/nv2a_graphics_quality/test_haze.inc b/tests/nv2a_graphics_quality/test_haze.inc
 new file mode 100644
 index 00000000..612e6244
@@ -42081,12 +42720,15 @@ index 00000000..df206913
 +}
 diff --git a/tests/nv2a_native_fog/CMakeLists.txt b/tests/nv2a_native_fog/CMakeLists.txt
 new file mode 100644
-index 00000000..e6c90074
+index 00000000..e57ce504
 --- /dev/null
 +++ b/tests/nv2a_native_fog/CMakeLists.txt
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,13 @@
 +cmake_minimum_required(VERSION 3.20)
 +project(nv2a_native_fog C)
++if(NOT WIN32)
++    message(FATAL_ERROR "The native fog pass require Windows/D3D11.")
++endif()
 +enable_testing()
 +add_executable(nv2a_native_fog test_native_fog.c)
 +target_include_directories(nv2a_native_fog PRIVATE ../../src ../../src/video)
@@ -42687,14 +43329,45 @@ index bda546d6..e14d0ad6 100644
  #if defined(_WIN32)
      else if(!strcmp(argv[1],"failures"))test_failures();
      else if(!strcmp(argv[1],"native"))test_native();
+diff --git a/tests/nv2a_pb_walk/CMakeLists.txt b/tests/nv2a_pb_walk/CMakeLists.txt
+index 43af14e2..3d70f561 100644
+--- a/tests/nv2a_pb_walk/CMakeLists.txt
++++ b/tests/nv2a_pb_walk/CMakeLists.txt
+@@ -6,6 +6,10 @@ target_include_directories(nv2a-pb-walk-test PRIVATE ../../src ../../src/kernel)
+ if(MSVC)
+     target_compile_definitions(nv2a-pb-walk-test PRIVATE _CRT_SECURE_NO_WARNINGS)
+ endif()
++if(NOT WIN32)
++    add_subdirectory(../../src/platform platform)   # the scan trace's clocks
++    target_link_libraries(nv2a-pb-walk-test PRIVATE platform)
++endif()
+ add_test(NAME nv2a-pushbuffer-walk COMMAND nv2a-pb-walk-test)
+ # The DMA walk is opt-in; the segment walk is the default.
+ set_tests_properties(nv2a-pushbuffer-walk PROPERTIES ENVIRONMENT RECOMP_PB_WALK=dma)
+diff --git a/tests/nv2a_pb_walk/nv2a_pb_walk_test.c b/tests/nv2a_pb_walk/nv2a_pb_walk_test.c
+index a58bcbb7..6059b65b 100644
+--- a/tests/nv2a_pb_walk/nv2a_pb_walk_test.c
++++ b/tests/nv2a_pb_walk/nv2a_pb_walk_test.c
+@@ -47,6 +47,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+         s_get_reg = s_title_get;
+ }
+ void nv2a_pb_exec_report(void) {}
++void nv2a_pb_exec_run(uint32_t method, const uint32_t *words, uint32_t n)
++{ (void)method; (void)words; (void)n; abort(); }   /* RECOMP_PB_EXEC only */
+ void xbox_Nv2aAckBusyBits(void) {}
+ void nv2a_pb_exec_walk_begin(void) {}       /* the flip hold's vblank sample */
+ /* The default segment walk's backend; this test drives the DMA walk. */
 diff --git a/tests/nv2a_present/CMakeLists.txt b/tests/nv2a_present/CMakeLists.txt
 new file mode 100644
-index 00000000..5f6b9713
+index 00000000..e458fec0
 --- /dev/null
 +++ b/tests/nv2a_present/CMakeLists.txt
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,12 @@
 +cmake_minimum_required(VERSION 3.20)
 +project(nv2a_present C)
++if(NOT WIN32)
++    message(FATAL_ERROR "The presentation contracts require Windows/D3D11.")
++endif()
 +enable_testing()
 +add_executable(nv2a_present test_present.c)
 +target_include_directories(nv2a_present PRIVATE ../../src ../../src/video)
@@ -43126,6 +43799,19 @@ index 00000000..6df23d15
 +    }
 +    free(s_pvideo_source);VirtualFree(vram,0,MEM_RELEASE);return 0;
 +}
+diff --git a/tests/nv2a_raster_batch/CMakeLists.txt b/tests/nv2a_raster_batch/CMakeLists.txt
+index 67fab257..253efbd6 100644
+--- a/tests/nv2a_raster_batch/CMakeLists.txt
++++ b/tests/nv2a_raster_batch/CMakeLists.txt
+@@ -11,6 +11,7 @@ target_include_directories(nv2a-raster-batch-test PRIVATE ../../src/kernel ../..
+ if(MSVC)
+     target_compile_definitions(nv2a-raster-batch-test PRIVATE _CRT_SECURE_NO_WARNINGS)
+ elseif(NOT WIN32)
+-    target_link_libraries(nv2a-raster-batch-test PRIVATE m pthread)
++    add_subdirectory(../../src/platform platform)   # GetTickCount, Interlocked*
++    target_link_libraries(nv2a-raster-batch-test PRIVATE platform m pthread)
+ endif()
+ add_test(NAME nv2a-raster-batch COMMAND nv2a-raster-batch-test)
 diff --git a/tests/nv2a_readback/CMakeLists.txt b/tests/nv2a_readback/CMakeLists.txt
 index f5f813d0..5152f7b8 100644
 --- a/tests/nv2a_readback/CMakeLists.txt
@@ -44057,6 +44743,19 @@ index e382a5b7..41140ff9 100644
      CHECK(0);
  }
  
+diff --git a/tests/nv2a_readback/test_main_sdlgpu.c b/tests/nv2a_readback/test_main_sdlgpu.c
+index d1695b8b..c6cd312b 100644
+--- a/tests/nv2a_readback/test_main_sdlgpu.c
++++ b/tests/nv2a_readback/test_main_sdlgpu.c
+@@ -16,7 +16,7 @@ static unsigned fence_polls, fence_submits, maps, wait_idles;
+ static bool (*const real_query_fence)(SDL_GPUDevice *, SDL_GPUFence *) = SDL_QueryGPUFence;
+ static SDL_GPUFence *(*const real_submit_fence)(SDL_GPUCommandBuffer *) = SDL_SubmitGPUCommandBufferAndAcquireFence;
+ static void *(*const real_map_transfer)(SDL_GPUDevice *, SDL_GPUTransferBuffer *, bool) = SDL_MapGPUTransferBuffer;
+-static void (*const real_wait_idle)(SDL_GPUDevice *) = SDL_WaitForGPUIdle;
++static bool (*const real_wait_idle)(SDL_GPUDevice *) = SDL_WaitForGPUIdle;
+ static SDL_GPUTexture *(*const real_create_texture)(SDL_GPUDevice *, const SDL_GPUTextureCreateInfo *) = SDL_CreateGPUTexture;
+ static bool test_query_fence(SDL_GPUDevice *dev, SDL_GPUFence *fence);
+ static SDL_GPUFence *test_submit_fence(SDL_GPUCommandBuffer *c);
 diff --git a/tests/nv2a_samplers/README.md b/tests/nv2a_samplers/README.md
 new file mode 100644
 index 00000000..561f5a63
@@ -44110,6 +44809,28 @@ index 00000000..561f5a63
 +textures: `texture_get_with_levels` returns the count from its existing layout
 +calculation before cache hits or upload failures; other alias paths stay intact.
 +Full content hashing and per-kick validation are preserved.
+diff --git a/tests/nv2a_samplers/test_samplers_sdlgpu.c b/tests/nv2a_samplers/test_samplers_sdlgpu.c
+index e1ee5f71..7e226439 100644
+--- a/tests/nv2a_samplers/test_samplers_sdlgpu.c
++++ b/tests/nv2a_samplers/test_samplers_sdlgpu.c
+@@ -25,7 +25,7 @@ static int fail_sampler;
+ #define CREATED_LOG 8192
+ static struct { SDL_GPUSampler *smp; SDL_GPUSamplerCreateInfo info; } created[CREATED_LOG];
+ static unsigned created_n;
+-static SDL_GPUTextureSamplerBinding bound[9];
++static SDL_GPUTextureSamplerBinding bound[13];
+ static unsigned bind_calls;
+ 
+ static SDL_GPUSampler *test_create_sampler(SDL_GPUDevice *dev, const SDL_GPUSamplerCreateInfo *info)
+@@ -45,7 +45,7 @@ static SDL_GPUSampler *test_create_sampler(SDL_GPUDevice *dev, const SDL_GPUSamp
+ static void test_bind_fragment_samplers(SDL_GPURenderPass *rp, Uint32 first,
+                                         const SDL_GPUTextureSamplerBinding *b, Uint32 n)
+ {
+-    if (first == 0 && n == 9) {
++    if (first == 0 && n == 13) {
+         memcpy(bound, b, sizeof bound);
+         bind_calls++;
+     }
 diff --git a/tests/nv2a_sdlgpu_host.h b/tests/nv2a_sdlgpu_host.h
 index 3b0d2a67..e500d1e3 100644
 --- a/tests/nv2a_sdlgpu_host.h
@@ -44372,12 +45093,15 @@ index 1b995054..8901423a 100644
  }
 diff --git a/tests/nv2a_slow_frame/CMakeLists.txt b/tests/nv2a_slow_frame/CMakeLists.txt
 new file mode 100644
-index 00000000..c7b3e88a
+index 00000000..5a86ece9
 --- /dev/null
 +++ b/tests/nv2a_slow_frame/CMakeLists.txt
-@@ -0,0 +1,7 @@
+@@ -0,0 +1,10 @@
 +cmake_minimum_required(VERSION 3.20)
 +project(nv2a_slow_frame C)
++if(NOT WIN32)
++    message(FATAL_ERROR "The slow-frame trace requires Windows/D3D11.")
++endif()
 +enable_testing()
 +add_executable(nv2a_slow_frame test_slow_frame.c)
 +foreach(case off boundary maps pending limits clock output)
@@ -45119,6 +45843,21 @@ index 00000000..c141858c
 +    CHECK(synced_with_hash(c) && c->gen == gen + 1 && pixel(c, 5, 7) == 0xFF0000FFu);
 +    puts("PASS: real watch: write-back through the writer view neither faults nor re-hashes; CPU writes are caught");
 +}
+diff --git a/tests/nv2a_targets/test_targets_sdlgpu.c b/tests/nv2a_targets/test_targets_sdlgpu.c
+index 754d6b2e..6a980579 100644
+--- a/tests/nv2a_targets/test_targets_sdlgpu.c
++++ b/tests/nv2a_targets/test_targets_sdlgpu.c
+@@ -392,6 +392,10 @@ static void test_y16_aliases(void)
+     CHECK(((uint16_t *)&wide[0])[0] == 0xFFFF && ((uint16_t *)&wide[0])[1] == 0);
+     CHECK(((uint16_t *)&wide[1])[0] == 0xFFFF && ((uint16_t *)&wide[1])[1] == 0xFFFF);
+     zsample = depth_get(sampled->va, 32, 32);
++#ifndef XBOXRECOMP_DEPTH_VIEW_SHADER
++    puts("PASS: colour Y16 aliases retain GPU values; SKIP the depth half: no port depth-view shader");
++    return;
++#endif
+     CHECK(zsample);
+     zsample->zf = 2; zsample->w = zsample->h = 32;
+     zsample->seq = ++s_surf_seq; zsample->gen++;
 diff --git a/tests/nv2a_textures/CMakeLists.txt b/tests/nv2a_textures/CMakeLists.txt
 index a2a0518f..655f2a57 100644
 --- a/tests/nv2a_textures/CMakeLists.txt
@@ -45646,12 +46385,15 @@ index 00000000..65c2c4aa
 +}
 diff --git a/tests/nv2a_vertex_reuse/CMakeLists.txt b/tests/nv2a_vertex_reuse/CMakeLists.txt
 new file mode 100644
-index 00000000..6b694376
+index 00000000..8018e818
 --- /dev/null
 +++ b/tests/nv2a_vertex_reuse/CMakeLists.txt
-@@ -0,0 +1,8 @@
+@@ -0,0 +1,11 @@
 +cmake_minimum_required(VERSION 3.20)
 +project(nv2a_vertex_reuse C)
++if(NOT WIN32)
++    message(FATAL_ERROR "The vertex-reuse contracts require Windows/D3D11.")
++endif()
 +enable_testing()
 +add_executable(nv2a_vertex_reuse test_vertex_reuse.c)
 +target_include_directories(nv2a_vertex_reuse PRIVATE ../../src ../../src/video)
@@ -46146,12 +46888,15 @@ index 772503f8..15be3189 100644
  }
 diff --git a/tests/nv2a_wide_lines/CMakeLists.txt b/tests/nv2a_wide_lines/CMakeLists.txt
 new file mode 100644
-index 00000000..5f583ed5
+index 00000000..0d5809db
 --- /dev/null
 +++ b/tests/nv2a_wide_lines/CMakeLists.txt
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,13 @@
 +cmake_minimum_required(VERSION 3.20)
 +project(nv2a_wide_lines C)
++if(NOT WIN32)
++    message(FATAL_ERROR "The wide-line contracts require Windows/D3D11.")
++endif()
 +enable_testing()
 +add_executable(nv2a_wide_lines test_wide_lines.c)
 +target_include_directories(nv2a_wide_lines PRIVATE ../../src ../../src/video)
@@ -46307,12 +47052,15 @@ index 00000000..f6b05ca1
 +}
 diff --git a/tests/nv2a_window_clip/CMakeLists.txt b/tests/nv2a_window_clip/CMakeLists.txt
 new file mode 100644
-index 00000000..3bd94513
+index 00000000..748a56fd
 --- /dev/null
 +++ b/tests/nv2a_window_clip/CMakeLists.txt
-@@ -0,0 +1,11 @@
+@@ -0,0 +1,14 @@
 +cmake_minimum_required(VERSION 3.20)
 +project(nv2a_window_clip C)
++if(NOT WIN32)
++    message(FATAL_ERROR "The window-clip shader requires Windows/D3D11.")
++endif()
 +enable_testing()
 +add_executable(nv2a_window_clip test_window_clip.c)
 +target_include_directories(nv2a_window_clip PRIVATE ../../src ../../src/video)
@@ -46559,12 +47307,15 @@ index 00000000..a67878a3
 +}
 diff --git a/tests/nv2a_world_lighting/CMakeLists.txt b/tests/nv2a_world_lighting/CMakeLists.txt
 new file mode 100644
-index 00000000..e85be1fd
+index 00000000..c906e7f7
 --- /dev/null
 +++ b/tests/nv2a_world_lighting/CMakeLists.txt
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,38 @@
 +cmake_minimum_required(VERSION 3.20)
 +project(nv2a_world_lighting C)
++if(NOT WIN32)
++    message(FATAL_ERROR "The world-lighting shaders require Windows/D3D11.")
++endif()
 +enable_testing()
 +add_executable(nv2a_world_lighting test_world_lighting.c)
 +target_include_directories(nv2a_world_lighting PRIVATE ../../src)
@@ -48386,6 +49137,86 @@ index 00000000..8a9d4aef
 +    puts("PASS: native LightApplyTex GPU replay retains local-light contrast in dark scenes, authored daylight, emissive pixels and material/output alpha");
 +    return 0;
 +}
+diff --git a/tests/recomp_stop/CMakeLists.txt b/tests/recomp_stop/CMakeLists.txt
+index be7f4a85..19be42cd 100644
+--- a/tests/recomp_stop/CMakeLists.txt
++++ b/tests/recomp_stop/CMakeLists.txt
+@@ -8,6 +8,4 @@ target_include_directories(recomp_stop_test PRIVATE ../../templates/runtime)
+ target_link_libraries(recomp_stop_test PRIVATE xboxrecomp)
+ enable_testing()
+ 
+-if(MSVC)
+-    add_test(NAME recomp_stop COMMAND recomp_stop_test)
+-endif()
++add_test(NAME recomp_stop COMMAND recomp_stop_test)
+diff --git a/tests/recomp_stop/test_main.c b/tests/recomp_stop/test_main.c
+index 16573af2..2ab95eac 100644
+--- a/tests/recomp_stop/test_main.c
++++ b/tests/recomp_stop/test_main.c
+@@ -4,17 +4,37 @@
+  * unresolved call target (recomp_unresolved_stub_stop) both abort. Child
+  * processes prove each one stops before a fallthrough sentinel runs, and that
+  * the diagnostics do not dereference an unmapped stack.
+- * MSVC only: the child-process check uses _spawnl and _set_abort_behavior.
+  */
+ #define _CRT_SECURE_NO_WARNINGS
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifdef _WIN32
+ #include <process.h>
++#define STOPPED 3                   /* the CRT's abort */
++#else
++#include <signal.h>
++#include <sys/wait.h>
++#include <unistd.h>
++#define STOPPED SIGABRT
++/* The signal that ended the child, or -1 if it returned. */
++static int run_child(const char *program, const char *argument)
++{
++    int status;
++    pid_t child = fork();
++    if (child < 0) return -1;
++    if (!child) {
++        execl(program, program, argument, (char *)NULL);
++        _exit(127);
++    }
++    if (waitpid(child, &status, 0) != child) return -1;
++    return WIFSIGNALED(status) ? WTERMSIG(status) : -1;
++}
++#endif
+ #include "recomp_types.h"
+ 
+ /* The runtime owns g_esp; the generated dispatch tables are absent here. */
+-ptrdiff_t g_xbox_mem_offset;
++extern ptrdiff_t g_xbox_mem_offset;
+ recomp_func_t recomp_lookup(uint32_t va) { (void)va; return 0; }
+ recomp_func_t recomp_lookup_manual(uint32_t va) { (void)va; return 0; }
+ #define CHECK(x) do { if (!(x)) { fprintf(stdout,"%s:%d: failed: %s\n",__FILE__,__LINE__,#x); return 1; } } while (0)
+@@ -28,7 +48,9 @@ static int jump(int cond)
+ int main(int argc, char **argv)
+ {
+     if (argc == 2) {
++#ifdef _WIN32
+         _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
++#endif
+         CHECK(freopen("recomp_stop_stderr.txt", "w", stderr));
+         g_esp = 0x10000u; /* Unmapped: diagnostics must not dereference it. */
+         if (!strcmp(argv[1], "stub")) recomp_unresolved_stub_stop(0x123456u);
+@@ -38,8 +60,12 @@ int main(int argc, char **argv)
+     CHECK(jump(0) == 99);
+     for (int mode = 0; mode < 2; ++mode) {
+         const char *argument = mode ? "stub" : "branch";
++#ifdef _WIN32
+         intptr_t status = _spawnl(_P_WAIT, argv[0], argv[0], argument, NULL);
+-        CHECK(status == 3); /* CRT abort, neither fallthrough nor access violation. */
++#else
++        int status = run_child(argv[0], argument);
++#endif
++        CHECK(status == STOPPED); /* abort, neither fallthrough nor access violation. */
+         FILE *log = fopen("recomp_stop_stderr.txt", "r");
+         char text[1024];
+         CHECK(log);
 diff --git a/tests/test_menu_placement.py b/tests/test_menu_placement.py
 new file mode 100644
 index 00000000..d1fa8106
@@ -49620,14 +50451,106 @@ index 00000000..d1fa8106
 +        else:
 +            assert result.returncode == 0, (result.stdout, result.stderr)
 +            print(result.stdout.strip())
+diff --git a/tests/usb_ohci_posix/test_main.c b/tests/usb_ohci_posix/test_main.c
+index e9adc610..dc11c460 100644
+--- a/tests/usb_ohci_posix/test_main.c
++++ b/tests/usb_ohci_posix/test_main.c
+@@ -8,7 +8,7 @@
+  * aperture stayed plain zeroed memory and xbox_OhciHandleMmio returned 0, so
+  * a title's USB driver found no controller and no pad.
+  *
+- * A host without a trapped-MMIO decoder (anything but arm64 here) keeps the
++ * A host without a trapped-MMIO decoder (neither arm64 nor x86-64) keeps the
+  * model off by design; the test checks that it says so and exits 77.
+  */
+ #include "xbox_memory_layout.h"
+@@ -40,12 +40,29 @@ static void check(int ok, const char *what, const char *detail)
+  * trapped-MMIO dispatch, which routes it to the OHCI model. */
+ static void on_fault(int sig, siginfo_t *si, void *ucv)
+ {
++#if defined(__aarch64__)
+     if (xbox_PosixMmioFault(ucv, (uintptr_t)si->si_addr))
+         return;
++#else
++    (void)si; (void)ucv;        /* x86-64: on_exception has declined it */
++#endif
+     s_unhandled = 1;
+     signal(sig, SIG_DFL);           /* re-faults and dies: a FAIL by crash */
+ }
+ 
++#if defined(__x86_64__)
++/* x86-64 hosts decode the instruction in a vectored handler, as Windows does. */
++static LONG CALLBACK on_exception(PEXCEPTION_POINTERS info)
++{
++    uintptr_t at = (uintptr_t)info->ExceptionRecord->ExceptionInformation[1];
++    if (info->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
++        at >= s_base && at - s_base <= 0xFFFFFFFFu &&
++        xbox_OhciHandleMmio(info->ContextRecord, (uint32_t)(at - s_base)))
++        return EXCEPTION_CONTINUE_EXECUTION;
++    return EXCEPTION_CONTINUE_SEARCH;
++}
++#endif
++
+ static unsigned char *load_file(const char *path, size_t *len)
+ {
+     FILE *f = fopen(path, "rb");
+@@ -94,10 +111,13 @@ int main(int argc, char **argv)
+     sigemptyset(&sa.sa_mask);
+     sigaction(SIGBUS, &sa, NULL);
+     sigaction(SIGSEGV, &sa, NULL);
++#if defined(__x86_64__)
++    AddVectoredExceptionHandler(1, on_exception);
++#endif
+ 
+     xbox_OhciInit();
+ 
+-#if !defined(__aarch64__)
++#if !defined(__aarch64__) && !defined(__x86_64__)
+     check(!xbox_OhciOwnsAddress(XBOX_OHCI0_BASE),
+           "no decoder on this host: the model stays off", NULL);
+     printf("\n%d failure(s); trap path not available here (skipped)\n",
+diff --git a/tests/win32_compat_posix/test_main.c b/tests/win32_compat_posix/test_main.c
+index a2b498c3..eefe8f78 100644
+--- a/tests/win32_compat_posix/test_main.c
++++ b/tests/win32_compat_posix/test_main.c
+@@ -34,13 +34,15 @@ static void check(int ok, const char *what)
+     if (!ok) failures++;
+ }
+ 
+-/* An address range nothing currently occupies. */
++/* An address range nothing currently occupies, on the 64 KB allocation
++ * granularity a fixed Win32 mapping needs. */
+ static void *free_range(size_t len)
+ {
+-    void *p = mmap(NULL, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    const size_t granularity = 64 * 1024;
++    void *p = mmap(NULL, len + granularity, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+     if (p == MAP_FAILED) return NULL;
+-    munmap(p, len);
+-    return p;
++    munmap(p, len + granularity);
++    return (void *)(((uintptr_t)p + granularity - 1) & ~(uintptr_t)(granularity - 1));
+ }
+ 
+ int main(void)
 diff --git a/tests/xaudio2/CMakeLists.txt b/tests/xaudio2/CMakeLists.txt
-index f7018d01..99deb472 100644
+index f7018d01..4dde9dec 100644
 --- a/tests/xaudio2/CMakeLists.txt
 +++ b/tests/xaudio2/CMakeLists.txt
-@@ -4,3 +4,95 @@ set(CMAKE_C_STANDARD 11)
- add_executable(xaudio2_test test_main.c)
+@@ -1,6 +1,107 @@
+ cmake_minimum_required(VERSION 3.20)
+ project(xaudio2_test C)
+ set(CMAKE_C_STANDARD 11)
+-add_executable(xaudio2_test test_main.c)
  enable_testing()
- add_test(NAME xaudio2_test COMMAND xaudio2_test)
+-add_test(NAME xaudio2_test COMMAND xaudio2_test)
++if(WIN32)
++    add_executable(xaudio2_test test_main.c)
++    add_test(NAME xaudio2_test COMMAND xaudio2_test)
++else()
++    add_subdirectory(../../src/platform platform)   # threads and events
++    link_libraries(platform m)
++endif()
 +
 +# Compile both real clock wrappers with deterministic QPC input. This catches
 +# absolute-uptime overflow rather than only testing a short elapsed interval.
@@ -49701,9 +50624,11 @@ index f7018d01..99deb472 100644
 +math(EXPR reset_length "${reset_end} - ${reset_begin}")
 +string(SUBSTRING "${monitor_code}" ${reset_begin} ${reset_length} reset_body)
 +file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/reset_under_test.inc" "${reset_body}")
-+add_executable(hires_wait_test hires_wait_test.c)
-+target_include_directories(hires_wait_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-+add_test(NAME hires_wait_test COMMAND hires_wait_test)
++if(WIN32)   # the native deadline timer
++    add_executable(hires_wait_test hires_wait_test.c)
++    target_include_directories(hires_wait_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
++    add_test(NAME hires_wait_test COMMAND hires_wait_test)
++endif()
 +add_executable(wake_idle_test wake_idle_test.c)
 +target_include_directories(wake_idle_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" ../../src)
 +add_test(NAME wake_idle COMMAND wake_idle_test idle)
@@ -49717,9 +50642,11 @@ index f7018d01..99deb472 100644
 +math(EXPR dsp_trace_length "${dsp_trace_end} - ${dsp_trace_begin}")
 +string(SUBSTRING "${monitor_code}" ${dsp_trace_begin} ${dsp_trace_length} dsp_trace_body)
 +file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/dsp_trace_glue_under_test.inc" "${dsp_trace_body}")
-+add_executable(dsp_trace_test dsp_trace_test.c)
-+target_include_directories(dsp_trace_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-+add_test(NAME dsp_trace_test COMMAND dsp_trace_test)
++if(WIN32)   # thread cycle counts
++    add_executable(dsp_trace_test dsp_trace_test.c)
++    target_include_directories(dsp_trace_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
++    add_test(NAME dsp_trace_test COMMAND dsp_trace_test)
++endif()
 diff --git a/tests/xaudio2/audio_profile_test.c b/tests/xaudio2/audio_profile_test.c
 new file mode 100644
 index 00000000..dd40a130
@@ -51079,10 +52006,10 @@ index 00000000..e958b37d
 +}
 diff --git a/tests/xaudio2/wake_idle_test.c b/tests/xaudio2/wake_idle_test.c
 new file mode 100644
-index 00000000..dd5dbfd7
+index 00000000..24af9215
 --- /dev/null
 +++ b/tests/xaudio2/wake_idle_test.c
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,58 @@
 +/* Exercise the production routing with real idle and legacy condition waits.
 + * The native timer primitives are covered separately by hires_wait_test. */
 +#ifdef NDEBUG
@@ -51133,7 +52060,9 @@ index 00000000..dd5dbfd7
 +    mcpx_apu_wake_commands(&d, true);
 +    qemu_mutex_unlock(&d.lock);
 +    assert(WaitForSingleObject(thread, 2000) == WAIT_OBJECT_0);
++#ifdef _WIN32
 +    assert(!d.hires_wait.wake); /* Ordinary routing needs no native handles. */
++#endif
 +    CloseHandle(thread); CloseHandle(waiting);
 +    qemu_cond_destroy(&d.cond); qemu_mutex_destroy(&d.lock);
 +    printf("PASS: command notification wakes real %s condition wait\n", timed ? "fallback" : "idle");
