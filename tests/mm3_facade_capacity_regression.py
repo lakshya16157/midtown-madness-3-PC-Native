@@ -7,7 +7,6 @@ guest VB allocator are deterministic seams; their byte requests are captured.
 import json
 import math
 import re
-import shutil
 import struct
 import subprocess
 import uuid
@@ -15,6 +14,8 @@ from pathlib import Path
 
 import mm3_graph_edge_regression as graph
 import mm3_x87_exp_regression as common
+
+import cc
 
 ROOT = common.ROOT
 ENTRIES = (0x1633B7, 0xF01B8, 0xF00AF, 0xEFE7D, 0x162F75)
@@ -182,14 +183,13 @@ def expected_sizes(caps):
 
 
 def main():
-    if not shutil.which('cl'):
-        raise SystemExit('Run scripts/enter-env.ps1 first.')
+    cc.require_compiler()
     evidence_directory = ROOT / 'conformance_tmp/facade-capacity-regression'
     directory = evidence_directory / ('run-' + uuid.uuid4().hex[:8])
     directory.mkdir(parents=True, exist_ok=True)
     source, exe = directory / 'native.c', directory / 'native.exe'
     source.write_text(native_source())
-    subprocess.run(['cl', '/nologo', '/W3', '/wd4102', '/Od', '/MD', '/std:c11',
+    cc.run(['cl', '/nologo', '/W3', '/wd4102', '/Od', '/MD', '/std:c11',
                     '/I' + str(ROOT / 'src'), '/I' + str(ROOT / 'src/recomp/gen'),
                     '/I' + str(ROOT / 'tools/xboxrecomp/include'),
                     '/Fo' + str(directory / 'native.obj'), '/Fe' + str(exe), str(source)], check=True)

@@ -4,10 +4,13 @@ import shutil
 import subprocess
 import tempfile
 
+import cc
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
+    cc.skip_unless_windows("a window and its icon resource")
     if not shutil.which("cl") or not shutil.which("rc"):
         raise SystemExit("Run scripts/enter-env.ps1 first so cl.exe and rc.exe are available.")
     with tempfile.TemporaryDirectory(prefix="mm3-window-icon-") as temporary:

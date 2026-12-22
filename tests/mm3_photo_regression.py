@@ -10,6 +10,8 @@ import tempfile
 
 from PIL import Image
 
+import cc
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -33,6 +35,7 @@ def check_pictures(pictures):
 
 
 def main():
+    cc.skip_unless_windows("Windows Imaging and the shell")
     if not shutil.which("cl"):
         raise SystemExit("Run scripts/enter-env.ps1 first.")
     with tempfile.TemporaryDirectory(prefix="mm3-photo-") as temporary:

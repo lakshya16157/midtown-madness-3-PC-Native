@@ -6,18 +6,18 @@ build, running game, save data or audio capture is accessed.
 import hashlib
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
+
+import cc
 
 ROOT = Path(__file__).resolve().parents[1]
 APU = ROOT / 'tools/xboxrecomp/src/apu'
 
 
 def main():
-    if not shutil.which('cl'):
-        raise SystemExit('Run scripts/enter-env.ps1 first.')
+    cc.require_compiler()
     source = (APU / 'apu_fe_decode.h').read_text()
     anchor = '*decode_method = method;'
     assert source.count(anchor) == 1
@@ -45,7 +45,7 @@ def main():
         def build(header, name):
             (folder / 'fe_decode_under_test.h').write_text(header)
             executable = folder / (name + '.exe')
-            subprocess.run([
+            cc.run([
                 'cl', '/nologo', '/w', '/O2', '/Ob1', '/std:c11',
                 '/D_CRT_SECURE_NO_WARNINGS', '/DWIN32_LEAN_AND_MEAN', '/DNOMINMAX',
                 '/I' + str(folder), '/I' + str(APU),

@@ -13,6 +13,8 @@ import zipfile
 
 from mm3_headlight_projector_regression import constants
 
+import cc
+
 ROOT = Path(__file__).resolve().parents[1]
 SEAMS = ("sub_000E10A5", "sub_000E1F49", "sub_000E2385", "sub_000E247C")
 QUEUE_SEAMS = ("sub_0022FF8B", "sub_0022FFD1", "sub_0023006E")
@@ -968,8 +970,7 @@ def main():
     cmake = ROOT / "tools/venv/Lib/site-packages/cmake/data/bin/cmake.exe"
     if not cmake.is_file():
         cmake = shutil.which("cmake")
-    if not shutil.which("cl") or not cmake:
-        raise SystemExit("Run scripts/enter-env.ps1 first so cl.exe and CMake are available.")
+    cc.require_compiler()
     native = generated()
     # Untouched retail bounds builder, kept beside the seamed one for comparison.
     retail_bounds = native["sub_000E10A5"].replace(
@@ -1012,7 +1013,7 @@ def main():
         shutil.copyfile(ROOT / "src/mm3_recomp_types.h", folder / "recomp_types.h")
         source, executable = folder / "contract.c", folder / "contract.exe"
         source.write_text(SOURCE)
-        subprocess.run(["cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11", "/D_CRT_SECURE_NO_WARNINGS",
+        cc.run(["cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11", "/D_CRT_SECURE_NO_WARNINGS",
                         "/I" + str(folder), "/I" + str(ROOT / "src"), "/I" + str(ROOT / "tools/xboxrecomp/include"),
                         "/Fo:" + str(folder / "contract.obj"), "/Fe:" + str(executable), str(source)],
                        check=True, cwd=folder)

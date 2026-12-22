@@ -1,8 +1,8 @@
 """The round minimap's compass pins hide together (src/mm3_map_pins.c): just
 before the ring is drawn, the retail MapCircle data gets its pin-free north
 band over its west, east and south pins. Uses the retail texture from
-game_files/Data/Data_dvd.zip and the local decdds decoder (tools/cache/decdds),
-as tools/mm3view does."""
+game_files/Data/Data_dvd.zip and the decoder in
+tools/car-models/mm3_textures.py."""
 import io
 from pathlib import Path
 import shutil
@@ -13,9 +13,11 @@ import zipfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools/mm3view"))
-import mm3view  # noqa: E402
+sys.path.insert(0, str(ROOT / "tools/car-models"))
+from mm3_textures import cdds_to_dds  # noqa: E402
 from PIL import Image  # noqa: E402
+
+import cc
 
 HIDDEN_CRC = 0x36FCD944
 
@@ -36,10 +38,9 @@ def side_alpha(picture):
 
 
 def main():
-    if not shutil.which("cl"):
-        raise SystemExit("Run scripts/enter-env.ps1 first.")
+    cc.require_compiler()
     archive = zipfile.ZipFile(ROOT / "game_files/Data/Data_dvd.zip")
-    dds = mm3view.cdds_to_dds(archive.read("Menu/Gfx/HUD/MapCircle.cdds"))
+    dds = cdds_to_dds(archive.read("Menu/Gfx/HUD/MapCircle.cdds"))
     header, ring = dds[:128], dds[128:128 + 16384]
     assert zlib.crc32(ring) == 0x6E109683, "not the retail MapCircle"
     before = pins(image(header, ring))
@@ -48,7 +49,7 @@ def main():
         folder = Path(temporary)
         shutil.copyfile(ROOT / "src/mm3_recomp_types.h", folder / "recomp_types.h")
         exe = folder / "contract.exe"
-        subprocess.run(["cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11", "/D_CRT_SECURE_NO_WARNINGS",
+        cc.run(["cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11", "/D_CRT_SECURE_NO_WARNINGS",
                         "/I" + str(folder), "/I" + str(ROOT / "tools/xboxrecomp/include"),
                         str(ROOT / "tests/mm3_map_pins_contract.c"), str(ROOT / "src/mm3_map_pins.c"),
                         "/Fo:" + str(folder) + "\\", "/Fe:" + str(exe)], check=True, cwd=folder,

@@ -3,12 +3,14 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+
+import cc
 ROOT = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory(prefix="mm3-native-fog-") as temporary:
     folder = Path(temporary)
     shutil.copyfile(ROOT / "src/mm3_recomp_types.h", folder / "recomp_types.h")
     executable = folder / "contract.exe"
-    subprocess.run(["cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11", "/D_CRT_SECURE_NO_WARNINGS",
+    cc.run(["cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11", "/D_CRT_SECURE_NO_WARNINGS",
                     "/I" + str(folder), "/I" + str(ROOT / "src"), "/I" + str(ROOT / "src/mods"),
                     "/I" + str(ROOT / "tools/xboxrecomp/include"),
                     "/I" + str(ROOT / "tools/xboxrecomp/src"),

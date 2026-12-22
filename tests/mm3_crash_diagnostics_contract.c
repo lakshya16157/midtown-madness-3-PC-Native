@@ -6,6 +6,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include "mm3_crash_diagnostics.h"
+#ifdef _WIN32
+#define GUARD_PAGE (PAGE_READWRITE | PAGE_GUARD)
+#else
+#define GUARD_PAGE PAGE_NOACCESS    /* the POSIX layer has no guard pages */
+#endif
 
 #define MM3_MEMORY_MAP_SIZE (128u * 1024u * 1024u)
 #define CHECK(condition) do { if (!(condition)) { \
@@ -88,12 +93,11 @@ int main(int argc, char **argv)
                                0x20000u, &value, sizeof value));
     CHECK(!mm3_crash_guest_read(g_xbox_mem_offset, MM3_MEMORY_MAP_SIZE,
                                0x1FFFEu, &value, sizeof value));
-    CHECK(VirtualProtect(memory + 0x30000u, 0x1000u,
-                         PAGE_READWRITE | PAGE_GUARD, &previous));
+    CHECK(VirtualProtect(memory + 0x30000u, 0x1000u, GUARD_PAGE, &previous));
     CHECK(!mm3_crash_guest_read(g_xbox_mem_offset, MM3_MEMORY_MAP_SIZE,
                                0x30000u, &value, sizeof value));
     CHECK(VirtualQuery(memory + 0x30000u, &region, sizeof region));
-    CHECK(region.Protect & PAGE_GUARD);
+    CHECK(region.Protect & (GUARD_PAGE & ~PAGE_READWRITE));
     CHECK(VirtualProtect(memory + 0x40000u, 0x1000u, PAGE_READONLY, &previous));
     CHECK(mm3_crash_guest_read(g_xbox_mem_offset, MM3_MEMORY_MAP_SIZE,
                               0x3FFFEu, &value, sizeof value));
@@ -125,7 +129,7 @@ int main(int argc, char **argv)
     g_esp = g_ebp = g_seh_ebp = g_fs_base = g_esi = 0x30000u;
     report(EXCEPTION_ACCESS_VIOLATION, 1u);
     CHECK(VirtualQuery(memory + 0x30000u, &region, sizeof region));
-    CHECK(region.Protect & PAGE_GUARD);
+    CHECK(region.Protect & (GUARD_PAGE & ~PAGE_READWRITE));
     CHECK(mm3_crash_report(NULL) == EXCEPTION_CONTINUE_SEARCH);
 
     set_word(0x3C5CDCu, 0);

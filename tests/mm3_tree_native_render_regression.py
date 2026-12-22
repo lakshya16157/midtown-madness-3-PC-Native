@@ -6,12 +6,13 @@ both native matrix-copy queues. Only graphics submission, visibility, effects
 and arithmetic leaves are modeled; no game, graphics device or saves run.
 """
 import re
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
 import mm3_tree_contact_regression as contact
+
+import cc
 
 ROOT = contact.ROOT
 ENTRIES = (0x16AEDB, 0x169AD3, 0x169A15)
@@ -209,8 +210,7 @@ def native_source(directory, patched):
 
 
 def main():
-    if not shutil.which('cl') or not shutil.which('cmake'):
-        raise SystemExit('Run scripts/enter-env.ps1 first.')
+    cc.require_compiler()
     image = contact.common.common.Image(str(ROOT / 'game_files/default.xbe'))
     # Pin the genuine native dynamic render caller, rather than accepting an
     # arbitrary magic address supplied only by the test.
@@ -223,7 +223,7 @@ def main():
             name = 'mesh' if patched else 'billboard-control'
             code, executable = directory / (name + '.c'), directory / (name + '.exe')
             code.write_text(native_source(directory, patched))
-            subprocess.run(['cl', '/nologo', '/Od', '/MD', '/std:c11',
+            cc.run(['cl', '/nologo', '/Od', '/MD', '/std:c11',
                             '/D_CRT_SECURE_NO_WARNINGS', '/I' + str(ROOT / 'src'),
                             '/I' + str(ROOT / 'tools/xboxrecomp/include'),
                             '/I' + str(ROOT / 'tools/xboxrecomp/src'),

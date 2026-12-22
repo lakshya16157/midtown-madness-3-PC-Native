@@ -4,9 +4,10 @@ Run after scripts/enter-env.ps1. Compiles a small native contract with fake
 clocks/logging; no game, game data, graphics or audio devices are used.
 """
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
+
+import cc
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = r'''
@@ -201,14 +202,13 @@ int main(int argc, char **argv)
 
 
 def main():
-    if not shutil.which("cl"):
-        raise SystemExit("Run scripts/enter-env.ps1 first.")
+    cc.require_compiler()
     with tempfile.TemporaryDirectory(prefix="mm3-collision-profile-") as temporary:
         folder = Path(temporary)
         assert folder.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
         source, executable = folder / "contract.c", folder / "contract.exe"
         source.write_text(SOURCE)
-        subprocess.run(
+        cc.run(
             ["cl", "/nologo", "/W4", "/WX", "/Od", "/fp:strict", "/std:c11",
              "/D_CRT_SECURE_NO_WARNINGS", "/I" + str(ROOT / "src"),
              "/Fo:" + str(folder / "contract.obj"), "/Fe:" + str(executable), str(source)],

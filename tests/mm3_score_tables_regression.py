@@ -5,6 +5,8 @@ import shutil
 import subprocess
 import tempfile
 
+import cc
+
 ROOT = Path(__file__).resolve().parents[1]
 WRITER, LOADER = "sub_001E8A7A", "sub_001E9060"
 WRITER_GATE = ("    if ((_fa == 0)) goto loc_001E8BD1; /* je: equal / zero */",
@@ -52,8 +54,7 @@ def loader_slice(body, name):
 
 
 def main():
-    if not shutil.which("cl") or not shutil.which("cmake"):
-        raise SystemExit("Run scripts/enter-env.ps1 first.")
+    cc.require_compiler()
     writer, loader = native(WRITER), native(LOADER)
     with tempfile.TemporaryDirectory(prefix="mm3-score-tables-") as temporary:
         folder = Path(temporary)
@@ -104,7 +105,7 @@ def main():
         (folder / "native_scores.inc").write_text(code)
         shutil.copyfile(ROOT / "src/mm3_recomp_types.h", folder / "recomp_types.h")
         executable = folder / "contract.exe"
-        subprocess.run(["cl", "/nologo", "/W3", "/WX", "/wd4102", "/wd4101", "/Od", "/std:c11",
+        cc.run(windows_h=False, command=["cl", "/nologo", "/W3", "/WX", "/wd4102", "/wd4101", "/Od", "/std:c11",
                         "/I" + str(folder), "/I" + str(ROOT / "src"), "/I" + str(ROOT / "tools/xboxrecomp/include"),
                         str(ROOT / "tests/mm3_score_tables_contract.c"),
                         "/Fo:" + str(folder / "contract.obj"), "/Fe:" + str(executable)],

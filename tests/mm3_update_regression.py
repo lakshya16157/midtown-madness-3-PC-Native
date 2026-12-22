@@ -10,6 +10,8 @@ import tempfile
 import threading
 import time
 
+import cc
+
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = b"MZ" + bytes(range(256)) * 11718 + bytes(190)   # 3,000,000 bytes: a program-looking download
 
@@ -66,6 +68,7 @@ def serve():
 
 
 def main():
+    cc.skip_unless_windows("WinHTTP")
     if not shutil.which("cl"):
         raise SystemExit("Run scripts/enter-env.ps1 first so cl.exe is available.")
     server = serve()

@@ -1,19 +1,19 @@
 """Exercise persistent production settings without starting the game or touching user config."""
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
+
+import cc
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
-    if not shutil.which("cl"):
-        raise SystemExit("Run scripts/enter-env.ps1 first so cl.exe is available.")
+    cc.require_compiler()
     with tempfile.TemporaryDirectory(prefix="mm3-display-config-") as temporary:
         folder = Path(temporary)
         executable = folder / "contract.exe"
-        subprocess.run([
+        cc.run([
             "cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11", "/utf-8",
             "/D_CRT_SECURE_NO_WARNINGS", "/I" + str(ROOT / "src"),
             "/I" + str(ROOT / "tools/xboxrecomp/src"),

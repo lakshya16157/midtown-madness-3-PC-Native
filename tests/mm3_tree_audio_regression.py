@@ -4,10 +4,11 @@ Run after scripts/enter-env.ps1. Native bank lookup/playback boundaries are
 controlled; the production sound hook and complete guest-state/scratch restore
 run unchanged. No game data or audio settings are modified.
 """
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+
+import cc
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = r'''
@@ -69,7 +70,7 @@ static void finish(int converted,int contacting,const float *point,float speed){
  mm3_tree_audio_finish(converted,contacting,point,speed);AudioGuestState after=audio_save();
  assert(!memcmp(&before,&after,sizeof before));assert(!memcmp(ram,expected,0x300000));
 }
-static void select(unsigned id){mm3_tree_audio_begin();mm3_tree_audio_select(0x120000,0x130000,id,0x140000);}
+static void choose(unsigned id){mm3_tree_audio_begin();mm3_tree_audio_select(0x120000,0x130000,id,0x140000);}
 static void native_success(unsigned method,uint32_t script,int success){
  guest_setup();mm3_tree_audio_begin();mm3_tree_audio_select(0x120000,0x130000,method,0x140000);
  play_ok=success;g_eax=script;MEM32(g_esp+4)=script;MEM32(g_esp+8)=0x180000;
@@ -81,27 +82,27 @@ static void native_success(unsigned method,uint32_t script,int success){
 int main(void){
  ram=VirtualAlloc(0,0x300000,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);assert(ram);
  expected=malloc(0x300000);assert(expected);memset(ram,0xA5,0x300000);g_xbox_mem_offset=(ptrdiff_t)ram;
- select(10);finish(1,1,position,20);assert(plays==1&&lookups==1&&constructs==1&&destructs==1);
+ choose(10);finish(1,1,position,20);assert(plays==1&&lookups==1&&constructs==1&&destructs==1);
  assert(!memcmp(last_position,position,sizeof position));
- select(10);finish(1,1,position,20);assert(plays==1&&lookups==1); /* Same physics substep. */
- select(11);finish(1,1,position,20);assert(plays==2); /* Another tree has its own sound. */
+ choose(10);finish(1,1,position,20);assert(plays==1&&lookups==1); /* Same physics substep. */
+ choose(11);finish(1,1,position,20);assert(plays==2); /* Another tree has its own sound. */
  native_success(21,0x160000,1);unsigned before=plays;finish(1,1,position,20);assert(plays==before);
  native_success(22,0x160000,1);before=plays;finish(1,1,position,20);assert(plays==before);
  native_success(23,0x160000,0);before=plays;finish(1,1,position,20);assert(plays==before+1);
  native_success(24,0x170000,1);before=plays;finish(1,1,position,20);assert(plays==before+1);
- select(30);before=plays;finish(0,1,position,3);assert(plays==before+1);
- select(30);finish(0,1,position,3);assert(plays==before+1); /* Solid contact cooldown. */
- select(30);finish(1,1,position,20);assert(plays==before+2); /* Actual break supersedes a gentle tap. */
- select(30);finish(1,1,position,20);assert(plays==before+2);
- clock_ms+=400;select(30);finish(0,1,position,3);assert(plays==before+3);
+ choose(30);before=plays;finish(0,1,position,3);assert(plays==before+1);
+ choose(30);finish(0,1,position,3);assert(plays==before+1); /* Solid contact cooldown. */
+ choose(30);finish(1,1,position,20);assert(plays==before+2); /* Actual break supersedes a gentle tap. */
+ choose(30);finish(1,1,position,20);assert(plays==before+2);
+ clock_ms+=400;choose(30);finish(0,1,position,3);assert(plays==before+3);
  before=plays;
- select(40);finish(0,0,position,20);select(41);finish(0,1,position,1.99f);
- select(42);finish(1,1,position,NAN);select(43);finish(1,1,NULL,20);
- const float invalid[]={NAN,0,0};select(44);finish(1,1,invalid,20);assert(plays==before);
+ choose(40);finish(0,0,position,20);choose(41);finish(0,1,position,1.99f);
+ choose(42);finish(1,1,position,NAN);choose(43);finish(1,1,NULL,20);
+ const float invalid[]={NAN,0,0};choose(44);finish(1,1,invalid,20);assert(plays==before);
  mm3_tree_audio_begin();finish(1,1,position,20);assert(plays==before); /* No tree selected. */
- lookup_ok=0;select(50);finish(1,1,position,20);assert(plays==before);
- select(50);unsigned lookup_before=lookups;finish(1,1,position,20);assert(lookups==lookup_before);
- lookup_ok=1;clock_ms+=400;select(50);finish(1,1,position,20);assert(plays==before+1);
+ lookup_ok=0;choose(50);finish(1,1,position,20);assert(plays==before);
+ choose(50);unsigned lookup_before=lookups;finish(1,1,position,20);assert(lookups==lookup_before);
+ lookup_ok=1;clock_ms+=400;choose(50);finish(1,1,position,20);assert(plays==before+1);
  before=plays;mm3_tree_audio_begin();mm3_tree_audio_select(0x120000,0x131000,50,0x140000);
  finish(1,1,position,20);assert(plays==before+1); /* Reloaded city permits its own instance. */
  assert(constructs==destructs&&lookups==constructs);
@@ -112,13 +113,12 @@ int main(void){
 
 
 def main():
-    if not shutil.which('cl'):
-        raise SystemExit('Run scripts/enter-env.ps1 first.')
+    cc.require_compiler()
     with tempfile.TemporaryDirectory(prefix='mm3-tree-audio-') as temporary:
         directory = Path(temporary)
         code, executable = directory / 'audio.c', directory / 'audio.exe'
         code.write_text(SOURCE)
-        subprocess.run(['cl', '/nologo', '/Od', '/MD', '/std:c11',
+        cc.run(['cl', '/nologo', '/Od', '/MD', '/std:c11',
                         '/I' + str(ROOT / 'src'), '/I' + str(ROOT / 'tools/xboxrecomp/include'),
                         '/Fo' + str(directory / 'audio.obj'), '/Fe' + str(executable), str(code)], check=True)
         subprocess.run([str(executable)], check=True)

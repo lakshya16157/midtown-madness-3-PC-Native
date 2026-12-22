@@ -5,6 +5,8 @@ import subprocess
 import tempfile
 import mm3_volume_texture_regression as texture
 
+import cc
+
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "tools/xboxrecomp/src"
 
@@ -73,7 +75,7 @@ int main(void)
         test = folder / "contract.c"
         test.write_text(source)
         executable = folder / "contract.exe"
-        subprocess.run(["cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11",
+        cc.run(["cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11",
                         "/I" + str(RUNTIME), "/Fo:" + str(folder / "contract.obj"),
                         "/Fe:" + str(executable), str(test)], check=True, cwd=folder)
         subprocess.run([str(executable)], check=True)

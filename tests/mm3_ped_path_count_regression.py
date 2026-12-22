@@ -6,13 +6,14 @@ without copying game assets. Run after scripts/enter-env.ps1.
 """
 import json
 import re
-import shutil
 import struct
 import subprocess
 import tempfile
 from pathlib import Path
 
 import mm3_x87_exp_regression as common
+
+import cc
 
 ROOT = common.ROOT
 RAM_SIZE, STACK, RETURN = 0x1000000, 0x700000, 0x600000
@@ -94,8 +95,7 @@ def original_result(ram, entry):
 
 
 def main():
-    if not shutil.which('cl'):
-        raise SystemExit('Run scripts/enter-env.ps1 first.')
+    cc.require_compiler()
     entries = json.loads((ROOT / 'mm3_runtime_entry_repairs.json').read_text())
     entry = next(item for item in entries if item['start'] == '0x0006726A')
     assert entry['end'] == '0x0006727D'
@@ -108,7 +108,7 @@ def main():
             source = folder / ('old.c' if old else 'fixed.c')
             executable = source.with_suffix('.exe')
             source.write_text(native_source(old))
-            subprocess.run(['cl', '/nologo', '/Od', '/MD', '/std:c11',
+            cc.run(['cl', '/nologo', '/Od', '/MD', '/std:c11',
                             '/I' + str(ROOT / 'src'), '/I' + str(ROOT / 'tools/xboxrecomp/include'),
                             '/Fo' + str(source.with_suffix('.obj')), '/Fe' + str(executable),
                             str(source)], check=True, cwd=folder)

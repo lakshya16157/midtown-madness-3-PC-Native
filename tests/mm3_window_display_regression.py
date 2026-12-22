@@ -4,10 +4,13 @@ import shutil
 import subprocess
 import tempfile
 
+import cc
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
+    cc.skip_unless_windows("a window and its monitor")
     if not shutil.which("cl"):
         raise SystemExit("Run scripts/enter-env.ps1 first so cl.exe is available.")
     with tempfile.TemporaryDirectory(prefix="mm3-window-display-") as temporary:

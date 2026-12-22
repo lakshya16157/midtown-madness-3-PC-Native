@@ -1,16 +1,16 @@
 """Exercise the real crash handler against mapped and damaged guest memory."""
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
+
+import cc
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
-    if not shutil.which("cl"):
-        raise SystemExit("Run scripts/enter-env.ps1 first so cl.exe is available.")
+    cc.require_compiler()
     source = (ROOT / "src/main.c").read_text()
     begin = source.index("static LONG WINAPI mm3_crash_report(")
     end = source.index("\nstatic int load_file(", begin)
@@ -18,7 +18,7 @@ def main():
         folder = Path(temporary)
         (folder / "production_crash_report.inc").write_text(source[begin:end])
         executable = folder / "contract.exe"
-        subprocess.run(["cl", "/nologo", "/W3", "/WX", "/O2", "/std:c11",
+        cc.run(["cl", "/nologo", "/W3", "/WX", "/O2", "/std:c11",
                         "/I" + str(ROOT / "src"), "/I" + str(folder),
                         str(ROOT / "tests/mm3_crash_diagnostics_contract.c"),
                         "/Fo:" + str(folder / "contract.obj"),

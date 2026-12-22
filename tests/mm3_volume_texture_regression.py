@@ -4,9 +4,10 @@ Run after scripts/enter-env.ps1. No game process or assets are modified.
 """
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
+
+import cc
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -91,8 +92,7 @@ int main(void) {
 
 
 def main():
-    if not shutil.which("cl"):
-        raise SystemExit("Run after scripts/enter-env.ps1 so cl is available")
+    cc.require_compiler()
     original = (RUNTIME / "kernel/nv2a_pb_exec.c").read_text()
     start = original.index("typedef struct {\n    uint32_t offset;")
     end = original.index("\n/* Unhandled methods", start)
@@ -123,7 +123,7 @@ static uint32_t dma_resolve(uint32_t offset) { return offset; }
         test = folder / "contract.c"
         test.write_text(source)
         executable = folder / "contract.exe"
-        subprocess.run(["cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11",
+        cc.run(["cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11",
                         "/I" + str(RUNTIME), "/Fo:" + str(folder / "contract.obj"),
                         "/Fe:" + str(executable), str(test)], check=True, cwd=folder)
         subprocess.run([str(executable)], check=True)

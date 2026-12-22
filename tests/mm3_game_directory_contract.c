@@ -3,9 +3,26 @@
 #include <stdio.h>
 #include <wchar.h>
 #include <windows.h>
+#ifndef _WIN32
+#include <locale.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include "production_game_directory.inc"
 
+#ifndef _WIN32
+int main(void)
+{
+    char cwd[4096];
+    const wchar_t *entered;
+    setlocale(LC_CTYPE, "C.UTF-8");
+    entered = mm3_enter_game_directory();
+    printf("entered=%ls\n", entered ? entered : L"-");
+    printf("cwd=%s\n", getcwd(cwd, sizeof cwd) ? cwd : "-");
+    return 0;
+}
+#else
 static void emit(const char *label, const wchar_t *path)
 {
     char utf8[8192];
@@ -29,3 +46,4 @@ int main(void)
     emit("cwd=", cwd);
     return 0;
 }
+#endif

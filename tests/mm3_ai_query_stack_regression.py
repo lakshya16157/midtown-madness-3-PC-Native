@@ -6,12 +6,13 @@ The unchanged generated body is a required failing recovery control.
 """
 from pathlib import Path
 import re
-import shutil
 import struct
 import subprocess
 import tempfile
 
 import mm3_x87_exp_regression as common
+
+import cc
 
 ROOT = common.ROOT
 ENTRY, STACK, RETURN = 0x13AB27, 0x700000, 0x600000
@@ -148,8 +149,7 @@ def original_result(ram):
 
 
 def main():
-    if not shutil.which('cl'):
-        raise SystemExit('Run scripts/enter-env.ps1 first.')
+    cc.require_compiler()
     image = common.Image(str(ROOT / 'game_files/default.xbe'))
     # Assert the original callee-save prologue, argument push, call and RET4.
     assert image.d[image.raw(ENTRY):image.raw(ENTRY) + 3] == b'\x53\x56\x57'
@@ -163,7 +163,7 @@ def main():
             folder = directory / label; folder.mkdir()
             (folder / 'body.inc').write_text(body)
             source, exe = folder / 'contract.c', folder / 'contract.exe'; source.write_text(HARNESS)
-            subprocess.run(['cl', '/nologo', '/O2', '/MD', '/std:c11', '/D_CRT_SECURE_NO_WARNINGS',
+            cc.run(['cl', '/nologo', '/O2', '/MD', '/std:c11', '/D_CRT_SECURE_NO_WARNINGS',
                 '/I' + str(ROOT / 'src'), '/I' + str(ROOT / 'tools/xboxrecomp/include'),
                 '/Fo:' + str(folder / 'contract.obj'), '/Fe:' + str(exe), str(source)], cwd=folder, check=True)
             executables.append(exe)

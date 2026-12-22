@@ -11,6 +11,8 @@ import math
 
 from mm3_map_zoom_regression import constants
 
+import cc
+
 ROOT = Path(__file__).resolve().parents[1]
 OWNERS = ("sub_00201BCA", "sub_0011CAE8", "sub_00120091", "sub_00116535",
           "sub_0014BAE9", "sub_0014C121")
@@ -288,8 +290,7 @@ def retail_big_one_checkpoints():
 
 
 def main():
-    if not shutil.which("cl") or not shutil.which("cmake"):
-        raise SystemExit("Run scripts/enter-env.ps1 first.")
+    cc.require_compiler()
     native = {}
     for path in sorted((ROOT / "src/recomp/gen").glob("recomp_*.c")):
         source = path.read_text()
@@ -360,7 +361,7 @@ def main():
         executable = folder / "contract.exe"
         # The production source builds its road graph, splines and route lines on the
         # shared geometry helpers (the contract includes the runtime's guest_state.c).
-        subprocess.run(["cl", "/nologo", "/W3", "/WX", "/wd4102", "/Od", "/std:c11",
+        cc.run(["cl", "/nologo", "/W3", "/WX", "/wd4102", "/Od", "/std:c11",
                         "/I" + str(folder), "/I" + str(ROOT / "tools/xboxrecomp/include"),
                         "/I" + str(ROOT / "tools/xboxrecomp/src/video"),
                         "/I" + str(ROOT / "tools/xboxrecomp/src"),

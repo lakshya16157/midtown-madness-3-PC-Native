@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 
+import cc
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location(
     "native_projector", ROOT / "tests/mm3_headlight_projector_regression.py")
@@ -23,7 +25,7 @@ def audit_assets():
     sys.path.insert(0, str(ROOT / "tools/car-models"))
     import mm3_model
     from ensure_night_lights import ensure_night_light
-    models = shared = ambient = fallback = unlit_dlc = 0
+    models = shared = ambient = fallback = unlit_dlc = untreated = 0
     installed = sorted((ROOT / "game_files/Data/Shared/Cars").glob("*/body.cmp"))
     installed += sorted((ROOT / "game_files/TDATA").rglob("body.cmp"))
     for path in installed:
@@ -54,11 +56,15 @@ def audit_assets():
             unlit_dlc += 1
             models += 1
             continue
+        elif not (ROOT / "game_files/mod-backups/night-lights").is_dir():
+            untreated += 1      # a plain disc: ensure_night_lights.py has not been run on it
+            models += 1
+            continue
         else:
             raise AssertionError(f"No front-light source; run ensure_night_lights.py: {path}")
         assert ensure_night_light(path.read_bytes()) == (path.read_bytes(), None), path
         models += 1
-    assert shared and ambient and fallback, (models, shared, ambient, fallback)
+    assert shared and ambient and (fallback or untreated), (models, shared, ambient, fallback)
     print(f"PASS: {models} installed models; {shared} shared-beam models, "
           f"{ambient} front-lamp-only traffic models, {fallback} zero-color fallbacks, "
           f"{unlit_dlc} unlit signed DLC models left authored")
@@ -1212,8 +1218,7 @@ int main(void)
 
 
 def main():
-    if not shutil.which("cl"):
-        raise SystemExit("Run scripts/enter-env.ps1 first so cl.exe is available.")
+    cc.require_compiler()
     audit_assets()
     native = native_projector.generated().replace(
         "void sub_000CF2DA(void)", "void sub_000CF2DA_original(void)")
@@ -1240,7 +1245,7 @@ def main():
         (folder / "constants.inc").write_text(native_projector.constants(native))
         (folder / "contract.c").write_text(source)
         exe = folder / "contract.exe"
-        subprocess.run(["cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11",
+        cc.run(["cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11",
                         "/I" + str(folder), "/I" + str(ROOT / "src"),
                         "/I" + str(ROOT / "tools/xboxrecomp/include"),
                         "/Fo:" + str(folder / "contract.obj"), "/Fe:" + str(exe),

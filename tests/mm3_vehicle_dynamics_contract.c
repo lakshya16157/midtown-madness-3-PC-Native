@@ -12,7 +12,7 @@
 
 ptrdiff_t g_xbox_mem_offset;
 RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi;
-static unsigned char memory[0x400000];
+static unsigned char *memory;
 static unsigned integrated;
 static const uint32_t stack = 0xFF00;
 
@@ -110,6 +110,9 @@ int main(int argc, char **argv)
     float g60, g30, side, far_gain, contact, near_gain, coast, power, hit, w, yaw;
     int t;
     uint32_t b;
+    /* As the game's: memory the host layer can answer for (VirtualQuery). */
+    memory = VirtualAlloc(NULL, 0x400000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    assert(memory);
     g_xbox_mem_offset = (ptrdiff_t)memory;
     if (argc > 1 && !strcmp(argv[1], "off")) {
         /* Unset, as without the launcher: the Xbox game's handling. */

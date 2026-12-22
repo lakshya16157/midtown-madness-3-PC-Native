@@ -328,7 +328,6 @@ int main(int argc,char**argv){
 
 
 def main():
-    cc.skip_unless_windows('the contract includes windows.h')
     cc.require_compiler()
     with tempfile.TemporaryDirectory(prefix='mm3-building-diagnostics-') as path:
         folder = Path(path)

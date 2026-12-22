@@ -44,7 +44,7 @@ static void expect_none(void)
     }
 }
 
-static void link(uint32_t const *nodes, unsigned count)
+static void link_nodes(uint32_t const *nodes, unsigned count)
 {
     uint32_t previous = head;
     unsigned i;
@@ -89,7 +89,7 @@ int main(void)
     car_at(-500.0f);
 
     /* No zones: silent, and no slot is taken. */
-    link(NULL, 0);
+    link_nodes(NULL, 0);
     mm3_zone_status(player, points);
     expect_none();
     mm3_zone_status(0x8, points);
@@ -99,7 +99,7 @@ int main(void)
     /* A zone mission starts. */
     zone(zone_a, 100.0f, 10.0f, 1);
     zone(zone_b, 300.0f, 11.0f, 1);
-    link(both, 2);
+    link_nodes(both, 2);
     mm3_zone_status(player, points);
     expect("[MM3_ZONE] player 00100000: 2 zones enabled (was 0), zone check on\n");
     mm3_zone_status(player, points);
@@ -145,17 +145,17 @@ int main(void)
     expect_none();
 
     /* The mission ends. */
-    link(only_b, 1);
+    link_nodes(only_b, 1);
     zone(zone_b, 300.0f, 11.0f, 0);
     mm3_zone_status(player, points);
     expect("0 zones enabled (was 1), zone check on\n");
-    link(NULL, 0);
+    link_nodes(NULL, 0);
     mm3_zone_status(player, points);
     expect_none();
 
     /* A corrupt list ends the walk. */
     zone(zone_a, 100.0f, 10.0f, 1);
-    link(both, 2);
+    link_nodes(both, 2);
     MEM32(node_a) = 0x8;
     mm3_zone_status(player, points);
     expect("1 zone enabled (was 0), zone check on\n");

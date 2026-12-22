@@ -85,6 +85,7 @@ static int64_t hitch_trace_begin(void) { return 0; }
 static void hitch_trace_report(const char *phase, int64_t begin)
 { (void)phase; CHECK(begin == 0); }
 static DWORD GetTickCount(void) { return test_now; }
+static void present_state_reset(void) {}
 static void pace_vblank(void) { event('W'); pace_calls++; clock_ticks += 7; }
 static int nv2a_d3d_init(void) { return init_ok; }
 static uint32_t phys(uint32_t address) { return address; }

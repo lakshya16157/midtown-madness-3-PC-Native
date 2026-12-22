@@ -5,12 +5,13 @@ opened. Run with the repository Python after scripts/enter-env.ps1.
 """
 from pathlib import Path
 import re
-import shutil
 import struct
 import subprocess
 import tempfile
 
 import mm3_x87_exp_regression as common
+
+import cc
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -68,8 +69,7 @@ loc_00224C73: ;
 
 
 def main():
-    if not shutil.which('cl') or not shutil.which('cmake'):
-        raise SystemExit('Run scripts/enter-env.ps1 first.')
+    cc.require_compiler()
     cases = [('-', '-', '2', '2'), ('1', '-', '1', '1'), ('4', '-', '4', '4'),
              ('1', '2', '1', '2'), ('4', '1', '4', '1'), ('2', '4', '2', '4'),
              ('1.25', '1.5', '1.25', '1.5'), ('3', '2.5', '3', '2.5'),
@@ -118,7 +118,7 @@ def main():
         assert 'sub_001A6CE3' in hooks
         executable = folder / 'contract.exe'
         def compile_contract(target, extra=()):
-            subprocess.run(['cl', '/nologo', '/W3', '/wd4102', '/Od', '/std:c11',
+            cc.run(['cl', '/nologo', '/W3', '/wd4102', '/Od', '/std:c11',
                             '/D_CRT_SECURE_NO_WARNINGS', *extra, '/I' + str(folder),
                             '/I' + str(ROOT / 'src'), '/I' + str(ROOT / 'src/mods'),
                             '/I' + str(ROOT / 'src/recomp/gen'),

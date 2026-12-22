@@ -5,9 +5,10 @@ game process, game assets, native waits or saved profile are needed.
 """
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
+
+import cc
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -32,14 +33,13 @@ def production_bodies(source):
 
 
 def main():
-    if not shutil.which("cl"):
-        raise SystemExit("Run scripts/enter-env.ps1 first so cl.exe is available.")
+    cc.require_compiler()
     source = (ROOT / "tools/xboxrecomp/src/video/nv2a_d3d11.c").read_text()
     with tempfile.TemporaryDirectory(prefix="mm3-present-pacing-") as folder:
         folder = Path(folder)
         (folder / "production_pacing.inc").write_text(production_bodies(source))
         executable = folder / "contract.exe"
-        subprocess.run(["cl", "/nologo", "/W4", "/WX", "/wd4210", "/Od", "/std:c11",
+        cc.run(windows_h=False, command=["cl", "/nologo", "/W4", "/WX", "/wd4210", "/Od", "/std:c11",
                         "/D_CRT_SECURE_NO_WARNINGS", "/I" + str(folder),
                         str(ROOT / "tests/mm3_present_pacing_contract.c"),
                         "/Fo:" + str(folder / "contract.obj"), "/Fe:" + str(executable)],

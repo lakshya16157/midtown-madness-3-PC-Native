@@ -5,6 +5,8 @@ import shutil
 import subprocess
 import tempfile
 
+import cc
+
 ROOT = Path(__file__).resolve().parents[1]
 OWNER = "sub_001EC352"
 NATIVE_GATE = "    if (CMP_EQ(_fa, _fb)) goto loc_001EC3AC; /* je: equal / zero */"
@@ -24,8 +26,7 @@ def native_owner(name):
 
 
 def main():
-    if not shutil.which("cl") or not shutil.which("cmake"):
-        raise SystemExit("Run scripts/enter-env.ps1 first.")
+    cc.require_compiler()
     original = native_owner(OWNER)
     minimap = native_owner("sub_0011D808")
     world = native_owner("sub_0020C9F9")
@@ -66,7 +67,7 @@ def main():
         (folder / "native_arrows.inc").write_text(native)
         shutil.copyfile(ROOT / "src/mm3_recomp_types.h", folder / "recomp_types.h")
         executable = folder / "contract.exe"
-        subprocess.run(["cl", "/nologo", "/W3", "/WX", "/wd4102", "/Od", "/std:c11",
+        cc.run(["cl", "/nologo", "/W3", "/WX", "/wd4102", "/Od", "/std:c11",
                         "/I" + str(folder), "/I" + str(ROOT / "tools/xboxrecomp/include"),
                         str(ROOT / "tests/mm3_hud_cleanup_contract.c"),
                         "/Fo:" + str(folder / "contract.obj"), "/Fe:" + str(executable)],
