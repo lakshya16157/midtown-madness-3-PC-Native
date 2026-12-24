@@ -181,7 +181,7 @@ static void step_ai(void)
 
 static void ai_contract(void)
 {
-    MEM32(k_state + 4) = k_ai; MEM32(k_ai) = 0x37FAB0; MEM32(k_ai + 0x94) = k_personality; MEM32(k_ai + 0x28) = k_vehicle;
+    MEM32(k_state + 4) = k_ai; MEM32(k_ai) = 0x37FCA0; MEM32(k_ai + 0x94) = k_personality; MEM32(k_ai + 0x28) = k_vehicle;
     MEM32(k_vehicle) = 0x383768; MEM32(k_vehicle + 8) = k_car;
     MEMF(k_car + 0x90) = MEMF(k_car + 0x94) = 1.0f;
     MEMF(k_personality + 0xD4) = 22.0f; MEMF(k_personality + 0xD0) = 22.0f; MEMF(k_personality + 0x78) = 40.0f;
@@ -226,7 +226,7 @@ static void ai_contract(void)
     level("");
     /* Freeze opponents (F10): engine cut, strong brakes, the road speed zeroed and
      * full brakes held; unticked, the car drives again with its own factors. */
-    MEM32(k_ai) = 0x37FAB0; MEM32(k_vehicle + 8) = k_car;
+    MEM32(k_ai) = 0x37FCA0; MEM32(k_vehicle + 8) = k_car;
     MEM32(k_ai + 0x140) = 0x49000; MEM32(k_ai + 0x144) = 0; MEM32(k_ai + 0x148) = 0;
     MEM32(0x49000 + 0x20) = 0x49400; MEM32(0x49400 + 0x64) = 0x49800;
     MEMF(0x49800 + 0x68) = 35.0f; MEMF(0x49800 + 0x6C) = 35.0f;
