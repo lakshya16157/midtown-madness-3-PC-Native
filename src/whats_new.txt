@@ -1,3 +1,10 @@
+## 2.9.1
+- Fixed: Setup could not update a game whose Data_hd.zip or Data_dvd.zip you had changed, for example with a skin (issue #63). It keeps your changed files now and installs the rest.
+- Fixed: a crash while driving (issue #66). The game could keep a sound in its list of playing sounds after the sound was gone.
+- Fixed: Opponents' difficulty and Freeze opponents had no effect in races (found by MattSG, fixed by AntAir267).
+- Setup waits when a virus scanner holds a file it has just written, instead of stopping.
+- Linux: no more crash when closing the game while it still prepares graphics, and Slipstream and the roll guard work (AntAir267).
+
 ## 2.9.0
 - Much faster: the recompiled game code itself runs about a third quicker. In a pair of test races on one laptop (DirectX 11, limit 120) it went from about 68 to 111 frames per second.
 - Fixed: short freezes while driving, because the game waited for the drive. An SSD that saves power takes about 25 ms to wake up, and the game stood still each time it read a piece of music, speech or city. Its files are now read into memory in the background.

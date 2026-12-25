@@ -86,6 +86,9 @@ static void hitch_trace_report(const char *phase, int64_t begin)
 { (void)phase; CHECK(begin == 0); }
 static DWORD GetTickCount(void) { return test_now; }
 static void present_state_reset(void) {}
+/* Whether the display takes a picture is the renderer's own test (nv2a_present_busy_display); here it does. */
+static int64_t s_present_api_ticks;
+static int display_has_room(int sync, int title_flip) { (void)title_flip; CHECK(sync == 0); return 1; }
 static void pace_vblank(void) { event('W'); pace_calls++; clock_ticks += 7; }
 static int nv2a_d3d_init(void) { return init_ok; }
 static uint32_t phys(uint32_t address) { return address; }
