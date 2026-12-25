@@ -8,7 +8,7 @@
 /* The race opponents' difficulty, 0..9: the launcher's Opponents' difficulty
  * (MM3_AI_LEVEL, src/mm3_cheat_keys.c; 5 = the Xbox game).
  *
- * A race opponent is driven by a RaceCar AI (vtable 0x37FAB0; police and
+ * A race opponent is driven by a RaceCar AI (vtable 0x37FCA0; police and
  * traffic have their own AIs and are left alone). Each frame its Normal state
  * (sub_0014194C, thiscall: ECX = state, state+4 = the AI, ret 4) plans the
  * drive from the AI's personality (AI+0x94, an object shared by every car of
@@ -37,7 +37,7 @@
  * as the base and the level's factor applied on top. */
 extern void sub_0014194C_original(void);
 
-#define RACE_AI_VTABLE 0x0037FAB0u
+#define RACE_AI_VTABLE 0x0037FCA0u
 #define VEHICLE_VTABLE 0x00383768u
 
 typedef struct {
