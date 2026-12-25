@@ -849,7 +849,8 @@ def apply_cars(game_dir: Path, enable: bool, log) -> None:
     """Install the extra cars, or put the original game data back if they were installed before."""
     prepare = load_module("mm3_prepare", PAYLOAD / "tools" / "car-mods" / "prepare.py")
     sink = LineSink(lambda line: None)
-    state, originals = prepare.read_install(game_dir)
+    # Files the player changed (skins, sounds) are carried over; they never stop an update.
+    state, originals, present = prepare.read_changed_install(game_dir)
     if enable:
         log("Adding the extra cars and the circuit races (this takes a minute)...")
         config = prepare.load_config(CARS_CONFIG)
@@ -860,7 +861,8 @@ def apply_cars(game_dir: Path, enable: bool, log) -> None:
         config = {"version": 1, "cars": []}
     with contextlib.redirect_stdout(sink):
         output, counts = prepare.build_plan(game_dir, originals, config, CARS_CONFIG.parent)
-        changed = prepare.apply_plan(game_dir, state, originals, output, config)
+        record = prepare.keep_edits(game_dir, state, originals, present, output, log)
+        changed = prepare.apply_plan(game_dir, state, originals, output, config, record)
     log(f"Installed {counts['cars']} extra cars and {counts.get('races', 0)} circuit races, {changed} files updated.")
 
 

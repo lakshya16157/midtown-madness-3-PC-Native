@@ -22,6 +22,7 @@ import struct
 import sys
 import tempfile
 import zipfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 _factory_spec = importlib.util.spec_from_file_location(
@@ -64,6 +65,7 @@ ARCHIVES = ("Data/Data_hd.zip", "Data/Data_dvd.zip")
 # The 14 cars of the official downloadable packs (TDATA 4d53002a00000001/4/5/6).
 DLC_CAR_IDS = (201, 202, 203, 204, 205, 206, 207, 208, 210, 211, 212, 213, 214, 215)
 STATE_DIR = ".mm3-car-mods"
+EDITS_DIR = f"{STATE_DIR}/player-edits"        # copies of files of the player's that could not stay in the game
 RATINGS = {"TOPSPEED", "ACCELERATION", "MASS", "HANDLING", "DURABILITY"}
 CATALOG_RATINGS = ("TOPSPEED", "ACCELERATION", "HANDLING", "DURABILITY")
 # Pristine PAL retail IDs, including hidden bonus cars. Native menu ordering
@@ -924,7 +926,137 @@ def read_install(game_dir: Path) -> tuple[dict | None, dict[str, bytes]]:
     return state, originals
 
 
-def apply_plan(game_dir: Path, state: dict | None, originals: dict[str, bytes], output: dict[str, bytes], config: dict) -> int:
+def members(data: bytes) -> dict[str, tuple[str, int]]:
+    """An archive's files by lower-case name: (name, CRC)."""
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        return {i.filename.lower(): (i.filename, i.CRC) for i in archive.infolist() if not i.is_dir()}
+
+
+def set_aside(game_dir: Path, relative: str, data: bytes) -> str:
+    """Keep a copy of a player's file outside the game's data; never over another one."""
+    name = Path(relative)
+    for number in range(1, 1000):
+        target = f"{EDITS_DIR}/{name.stem}{'' if number == 1 else f'-{number}'}{name.suffix}"
+        path = game_dir / target
+        if not path.exists():
+            atomic_write(path, data)
+            return target
+        if path.read_bytes() == data:
+            return target
+    raise ValueError(f"Too many copies in {EDITS_DIR}")
+
+
+def read_changed_install(game_dir: Path) -> tuple[dict | None, dict[str, bytes], dict[str, bytes]]:
+    """read_install for an installation whose files the player may have changed since.
+
+    Returns the state, the original archives and the player's present copies of the files that hold (or may hold)
+    changes: the ones that differ from what was installed, and the ones known to hold changes from before."""
+    state_path = game_dir / STATE_DIR / "state.json"
+    if not state_path.exists():
+        return *read_install(game_dir), {}
+    state = json.loads(state_path.read_text())
+    present = {}
+    for relative, expected in state["installed"].items():
+        path = game_dir / relative
+        if path.is_file():
+            data = path.read_bytes()
+            if digest(data) != expected or relative in state.get("edits", {}):
+                present[relative] = data
+    originals = {}
+    for relative in ARCHIVES:
+        backup = game_dir / STATE_DIR / Path(relative).name
+        data = backup.read_bytes()
+        if digest(data) != state["originals"][relative]:
+            raise ValueError(f"Original archive backup failed integrity check: {backup}")
+        originals[relative] = data
+    return state, originals, present
+
+
+def archive_edits(state: dict, relative: str, original: bytes, present: bytes, output: bytes) -> tuple[dict[str, bytes], dict[str, bytes]]:
+    """The player's own files in an installed archive: the ones to keep, and the ones that cannot be told apart.
+
+    A file is the player's when it is neither the game's own nor what this tool installed. Installations made before
+    the tool recorded its files (state "members") only show that a file differs: it is the player's when this tool
+    leaves it alone; otherwise it may just as well be an earlier version's, so the new one wins and a copy is kept."""
+    stock, new, old = members(original), members(output), state.get("members", {}).get(relative)
+    aliases = [str(car.get("alias", "")).lower() for car in state.get("config", {}).get("cars", [])]
+    keep, unclear = {}, {}
+    with zipfile.ZipFile(io.BytesIO(present)) as archive:
+        for info in archive.infolist():
+            name = info.filename.lower()
+            if info.is_dir() or name == "cars/tweak/sortorder":
+                continue
+            stock_crc, new_crc = stock.get(name, (None, None))[1], new.get(name, (None, None))[1]
+            if info.CRC in (stock_crc, new_crc):
+                continue
+            if old is not None:
+                if old.get(name) != info.CRC:
+                    keep[info.filename] = archive.read(info)
+            elif new_crc != stock_crc:
+                unclear[info.filename] = archive.read(info)
+            elif stock_crc is not None or not any(alias and alias in name for alias in aliases):
+                keep[info.filename] = archive.read(info)
+    return keep, unclear
+
+
+def overlay(output: bytes, edits: dict[str, bytes]) -> bytes:
+    """The built archive with the player's files in place of (or next to) its own."""
+    with zipfile.ZipFile(io.BytesIO(output)) as archive:
+        present = {i.filename.lower(): i for i in archive.infolist()}
+        deflated = {Path(i.filename).suffix.lower() for i in archive.infolist() if i.compress_type == zipfile.ZIP_DEFLATED}
+    updates = {}
+    for name, data in edits.items():
+        template = present.get(name.lower())
+        if template is None:
+            template = zipfile.ZipInfo(name)
+            if Path(name).suffix.lower() in deflated:
+                template.compress_type = zipfile.ZIP_DEFLATED
+        updates[template.filename] = (data, template)
+    return append_zip(output, updates)
+
+
+def keep_edits(game_dir: Path, state: dict | None, originals: dict[str, bytes], present: dict[str, bytes],
+               output: dict[str, bytes], log=print) -> dict:
+    """Carry the player's changed files over into `output`. Returns what apply_plan records with the installation."""
+    record = {"members": {}, "edits": {}}
+    for relative in ARCHIVES:
+        stock = members(originals[relative])
+        record["members"][relative] = {name: crc for name, (_, crc) in members(output[relative]).items()
+                                       if stock.get(name, (None, None))[1] != crc}
+    for relative in list(present):
+        data = present.pop(relative)                # an archive is 300 MB: not longer than needed
+        if relative in ARCHIVES:
+            try:
+                keep, unclear = archive_edits(state, relative, originals[relative], data, output[relative])
+            except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError) as error:
+                log(f"{relative} cannot be read ({error}); it is made again, yours is kept as {set_aside(game_dir, relative, data)}.")
+                continue
+            if keep:
+                output[relative] = overlay(output[relative], keep)
+                record["edits"][relative] = sorted(keep)
+                log(f"Kept your changes in {Path(relative).name}: " + ", ".join(sorted(keep)[:8]) +
+                    (f" and {len(keep) - 8} more" if len(keep) > 8 else ""))
+            if unclear:
+                bundle = io.BytesIO()
+                with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as archive:
+                    for name, content in sorted(unclear.items()):
+                        archive.writestr(zipfile.ZipInfo(name), content, zipfile.ZIP_DEFLATED)
+                log(f"{len(unclear)} files in {Path(relative).name} differ from the ones made now, by an earlier version or by you; "
+                    f"the old ones are kept in {set_aside(game_dir, relative, bundle.getvalue())}.")
+        elif relative in output and data != output[relative]:
+            if relative.lower().startswith("data/shared/cars/"):
+                output[relative] = data
+                record["edits"][relative] = []
+                log(f"Kept your changed {relative}")
+            else:
+                log(f"{relative} is made again; yours is kept as {set_aside(game_dir, relative, data)}.")
+        elif relative not in output:
+            log(f"{relative} is no longer used; yours is kept as {set_aside(game_dir, relative, data)}.")
+    return record
+
+
+def apply_plan(game_dir: Path, state: dict | None, originals: dict[str, bytes], output: dict[str, bytes], config: dict,
+               record: dict | None = None) -> int:
     owned = set(state["installed"]) if state else set()
     for relative in output:
         if relative not in ARCHIVES and relative not in owned and (game_dir / relative).exists():
@@ -948,7 +1080,7 @@ def apply_plan(game_dir: Path, state: dict | None, originals: dict[str, bytes], 
             if relative not in ARCHIVES and (game_dir / relative).exists():
                 rollback[relative] = (game_dir / relative).read_bytes()
                 (game_dir / relative).unlink()
-        next_state = {"version": 1, "originals": {k: digest(v) for k, v in originals.items()}, "installed": {k: digest(v) for k, v in output.items()}, "config": config}
+        next_state = {"version": 1, "originals": {k: digest(v) for k, v in originals.items()}, "installed": {k: digest(v) for k, v in output.items()}, "config": config, **(record or {})}
         state_relative = f"{STATE_DIR}/state.json"
         state_path = game_dir / state_relative
         rollback[state_relative] = state_path.read_bytes() if state_path.exists() else None
@@ -969,10 +1101,10 @@ def restore(game_dir: Path, state: dict | None, originals: dict[str, bytes]) -> 
     rollback = {}
     try:
         for relative, data in originals.items():
-            rollback[relative] = (game_dir / relative).read_bytes()
+            rollback[relative] = (game_dir / relative).read_bytes() if (game_dir / relative).is_file() else data
             atomic_write(game_dir / relative, data)
         for relative in state["installed"]:
-            if relative not in ARCHIVES:
+            if relative not in ARCHIVES and (game_dir / relative).is_file():
                 rollback[relative] = (game_dir / relative).read_bytes()
                 (game_dir / relative).unlink()
         state_relative = f"{STATE_DIR}/state.json"
@@ -1001,8 +1133,10 @@ def main() -> int:
     args = parse_args()
     try:
         game_dir = args.game_dir.resolve()
-        state, originals = read_install(game_dir)
+        state, originals, present = read_changed_install(game_dir)
         if args.restore:
+            for relative, data in present.items():
+                print(f"Your changed {relative} is kept as {set_aside(game_dir, relative, data)}")
             restore(game_dir, state, originals)
             print("Restored both original archives and removed installed variant assets. Backups retained.")
             return 0
@@ -1022,7 +1156,8 @@ def main() -> int:
         print(f"Prepared {counts['archive_entries']} archive entries ({counts['races']} circuit races) "
               f"and {counts['loose_files']} loose assets.")
         if args.apply:
-            changed = apply_plan(game_dir, state, originals, output, config)
+            record = keep_edits(game_dir, state, originals, present, output)
+            changed = apply_plan(game_dir, state, originals, output, config, record)
             print(f"Installed; {changed} files changed. Restart the game to load the catalog.")
         else:
             print(f"Preview only. Use --apply to install, then edit {args.config} and --apply again to change stats.")

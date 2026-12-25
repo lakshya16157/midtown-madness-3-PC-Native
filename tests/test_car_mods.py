@@ -315,6 +315,106 @@ class CarModsTest(unittest.TestCase):
         self.assertEqual((self.game / MOD.STATE_DIR / "state.json").read_bytes(), previous_state)
         self.assertEqual(MOD.read_install(self.game), (state, originals))
 
+    def update(self, config=None, archives=None):
+        """What Setup does on every install and update. Returns its messages."""
+        lines = []
+        state, originals, present = MOD.read_changed_install(self.game)
+        output, _ = MOD.build_plan(self.game, originals, config or self.config)
+        record = MOD.keep_edits(self.game, state, originals, present, output, lines.append)
+        MOD.apply_plan(self.game, state, originals, output, config or self.config, record)
+        return lines
+
+    def edit_archive(self, relative, changes):
+        """A player's program writes the archive anew, with some files changed or added."""
+        with zipfile.ZipFile(self.game / relative) as archive:
+            files = {name: archive.read(name) for name in archive.namelist()}
+        files.update(changes)
+        (self.game / relative).write_bytes(zip_bytes(files))
+
+    def installed(self, relative, name):
+        with zipfile.ZipFile(self.game / relative) as archive:
+            self.assertIsNone(archive.testzip())
+            return archive.read(name)
+
+    def forget_members(self):
+        """An installation of 2.9.0 or before."""
+        path = self.game / MOD.STATE_DIR / "state.json"
+        state = json.loads(path.read_text())
+        state.pop("members"), state.pop("edits")
+        path.write_text(json.dumps(state))
+
+    def test_update_keeps_the_players_changed_files(self):
+        hd, dvd = MOD.ARCHIVES
+        for before in ("recorded", "2.9.0"):
+            with self.subTest(before=before):
+                self.assertEqual(self.update(), [])
+                if before == "2.9.0":
+                    self.forget_members()
+                skin = b"my skin " + before.encode()
+                self.edit_archive(dvd, {"Cars/Viper/texture.cdds": skin, "Cars/Viper/new.cdds": b"added"})
+                lines = self.update()
+                self.assertEqual(lines, ["Kept your changes in Data_dvd.zip: Cars/Viper/new.cdds, Cars/Viper/texture.cdds"])
+                for _ in range(2):          # and on every later update
+                    self.assertEqual(self.installed(dvd, "Cars/Viper/texture.cdds"), skin)
+                    self.assertEqual(self.installed(dvd, "Cars/Viper/new.cdds"), b"added")
+                    self.assertEqual(self.installed(dvd, "Cars/Panoz/texture.cdds"), b"texture unchanged")
+                    MOD.read_install(self.game)
+                    self.update()
+                # Back to the original archive: everything is as if nothing had been changed.
+                (self.game / dvd).write_bytes(self.originals[dvd])
+                self.assertEqual(self.update(), [])
+                self.assertEqual(self.installed(dvd, "Cars/Viper/texture.cdds"), b"texture unchanged")
+                self.assertEqual(self.installed(dvd, "Cars/Panoz/texture.cdds"), b"texture unchanged")
+                self.assertEqual(json.loads((self.game / MOD.STATE_DIR / "state.json").read_text())["edits"], {})
+
+    def test_update_without_extra_cars_drops_theirs_but_not_the_players_files(self):
+        dvd = MOD.ARCHIVES[1]
+        for before in ("recorded", "2.9.0"):
+            with self.subTest(before=before):
+                self.update()
+                if before == "2.9.0":
+                    self.forget_members()
+                self.edit_archive(dvd, {"unrelated.texture": b"mine"})
+                self.update({"version": 1, "cars": []})
+                with zipfile.ZipFile(self.game / dvd) as archive:
+                    self.assertFalse([n for n in archive.namelist() if "panoz" in n.lower()])
+                    self.assertEqual(archive.read("unrelated.texture"), b"mine")
+                (self.game / dvd).write_bytes(self.originals[dvd])
+
+    def test_update_over_a_changed_file_this_tool_also_makes(self):
+        hd = MOD.ARCHIVES[0]
+        self.update()
+        self.edit_archive(hd, {"Cars/Tweak/Panoz.txt": b"my tweak"})
+        self.update()                       # recorded: it is the player's
+        self.assertEqual(self.installed(hd, "Cars/Tweak/Panoz.txt"), b"my tweak")
+        self.forget_members()               # not recorded: maybe an earlier version's
+        self.edit_archive(hd, {"Cars/Tweak/Panoz.txt": b"which one"})
+        lines = self.update()
+        self.assertIn("1 files in Data_hd.zip differ", lines[0])
+        self.assertIn(b"TorqueScale", self.installed(hd, "Cars/Tweak/Panoz.txt"))
+        self.assertEqual(self.installed(f"{MOD.EDITS_DIR}/Data_hd.zip", "Cars/Tweak/Panoz.txt"), b"which one")
+
+    def test_update_repairs_missing_and_broken_files(self):
+        hd, dvd = MOD.ARCHIVES
+        self.update()
+        good = {relative: (self.game / relative).read_bytes() for relative in MOD.ARCHIVES}
+        body = "Data/Shared/Cars/Panoz/body.cmp"
+        stock_body = (self.game / body).read_bytes()
+        (self.game / hd).unlink()
+        (self.game / dvd).write_bytes(b"not an archive")
+        (self.game / body).unlink()
+        (self.game / MOD.SPEEDOMETER_FILE).write_bytes(b"mine")
+        lines = self.update()
+        for relative, data in good.items():
+            self.assertEqual((self.game / relative).read_bytes(), data)
+        self.assertEqual((self.game / body).read_bytes(), stock_body)
+        self.assertEqual((self.game / MOD.EDITS_DIR / "Data_dvd.zip").read_bytes(), b"not an archive")
+        self.assertEqual((self.game / MOD.EDITS_DIR / "mm3_speedometers.ini").read_bytes(), b"mine")
+        self.assertEqual(len(lines), 2)
+        (self.game / body).write_bytes(b"my body")
+        self.update(), self.update()
+        self.assertEqual((self.game / body).read_bytes(), b"my body")
+
     def test_model_package_paths_identity_and_format_reject_before_game_writes(self):
         folder, package, config, _ = self.model_package()
         invalids = [
