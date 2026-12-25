@@ -11,6 +11,7 @@ import re
 import struct
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -393,6 +394,19 @@ class CarModsTest(unittest.TestCase):
         self.assertIn("1 files in Data_hd.zip differ", lines[0])
         self.assertIn(b"TorqueScale", self.installed(hd, "Cars/Tweak/Panoz.txt"))
         self.assertEqual(self.installed(f"{MOD.EDITS_DIR}/Data_hd.zip", "Cars/Tweak/Panoz.txt"), b"which one")
+
+    @unittest.skipUnless(sys.platform == "win32", "only Windows refuses to replace an open file")
+    def test_writing_waits_while_a_scanner_holds_the_file(self):
+        target = self.game / "held.zip"
+        target.write_bytes(b"old")
+        held = target.open("rb")
+        timer = threading.Timer(0.4, held.close)
+        timer.start()
+        MOD.atomic_write(target, b"new")
+        timer.join()
+        self.assertEqual(target.read_bytes(), b"new")
+        with target.open("rb"), self.assertRaises(PermissionError):
+            MOD.replace_file(self.game / "UDATA/profile", target, patience=0.2)
 
     def test_update_repairs_missing_and_broken_files(self):
         hd, dvd = MOD.ARCHIVES

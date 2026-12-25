@@ -21,6 +21,7 @@ import re
 import struct
 import sys
 import tempfile
+import time
 import zipfile
 import zlib
 
@@ -894,13 +895,25 @@ def build_plan(game_dir: Path, originals: dict[str, bytes], config: dict,
     return output, counts
 
 
+def replace_file(source, target, patience: float = 20.0) -> None:
+    """os.replace that outlasts a virus scanner: Windows' own holds a freshly written archive for about 5 seconds."""
+    end = time.monotonic() + patience
+    while True:
+        try:
+            return os.replace(source, target)
+        except PermissionError:
+            if os.name != "nt" or time.monotonic() >= end:
+                raise
+            time.sleep(0.1)
+
+
 def atomic_write(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".mm3-cars-", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)
-        os.replace(temporary, path)
+        replace_file(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
