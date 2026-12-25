@@ -335,7 +335,7 @@ If you already have the PC version, you can copy its folder to the device and ch
 - **Speed:** the game measures your device while you drive and picks a resolution that suits it for the next start.
   It never changes during a race. The first start shows *Preparing the graphics* for up to a minute.
 - **Updates:** the app looks for a new version once a day and offers it with one button. Your game files and saves stay.
-- **Tested on** two devices so far: Honor MagicPad 2 (1080p, 60 fps) and Redmi Note 13 Pro+ 5G (540p, 60 fps).
+- **Tested on** two devices so far, with test versions: Honor MagicPad 2 (1080p, 60 fps) and Redmi Note 13 Pro+ 5G (540p, 60 fps).
   If something goes wrong on yours, use **Save logs for a bug report** on the start screen and
   [open an issue](https://github.com/lakshya16157/midtown-madness-3-native/issues).
 
