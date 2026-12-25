@@ -375,6 +375,7 @@ void sub_000860AA_original(void) { call_alternate_seh_preserving(sub_000860AA_ge
 #else
 int mm3_heap_double_free(uint32_t heap, uint32_t caller, uint32_t pointer);   /* mm3_heap_guard.c */
 int mm3_heap_damaged_neighbour(uint32_t pointer);
+void mm3_sound_list_freed(uint32_t block);                                    /* mm3_sound_list.c */
 void sub_000860AA(void)
 {
     uint32_t pointer = MEM32(g_esp + 12);
@@ -386,6 +387,7 @@ void sub_000860AA(void)
         g_esp += 16;                      /* ret 12 */
         return;
     }
+    mm3_sound_list_freed(pointer);
     if (mm3_heap_trace_on()) mm3_heap_trace_free(pointer, g_esp);
     call_alternate_seh_preserving(sub_000860AA_gen);
 }

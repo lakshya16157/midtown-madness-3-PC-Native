@@ -416,6 +416,8 @@ list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_00253748)
 list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_0027DE04)
 # ... and its hand-over of changed reverb settings, which waited for the effects program to take the last ones.
 list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_0027ABEF sub_0027B258)
+# The list of playing sounds never keeps a sound that is gone (src/mm3_sound_list.c).
+list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_000CC242 sub_000CE547 sub_000CE60F)
 # Preserve the merged zero-flag tests in the native pedestrian arrival query.
 list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_001466D9)
 # Carry projected name-marker identity through the native UI vertex packer.
@@ -961,6 +963,7 @@ mm3_add_game(
  src/mm3_zone_diagnostics.c
  src/mm3_apu_mmio.c
  src/mm3_sound_wait.c
+ src/mm3_sound_list.c
  src/mm3_direct_log.c
  src/mm3_steam_overlay.c
     src/mm3_collision_profile.c
