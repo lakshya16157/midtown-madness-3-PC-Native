@@ -15,7 +15,7 @@
  * (up to 2.8.11 the name was too, and a rename would have ended the updates). */
 #define MM3_UPDATE_API "https://api.github.com/repositories/1413789897/releases/latest"
 #define MM3_UPDATE_TRUSTED_PREFIX "https://github.com/lakshya16157/"
-#define MM3_UPDATE_PAGE "https://github.com/lakshya16157/midtown-madness-3-native/releases/latest"
+#define MM3_UPDATE_PAGE "https://github.com/lakshya16157/midtown-madness-3-PC-Native/releases/latest"
 
 typedef struct MM3Update {
     char version[32];       /* "2.1", the release tag without its v */

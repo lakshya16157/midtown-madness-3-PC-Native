@@ -6,7 +6,6 @@
 - Fixed: freeing a sound could hold up the game for some milliseconds.
 - Linux: closing the launcher or the game no longer hangs.
 - New: Midtown Madness 3 also runs on Android phones and tablets. See the project's page.
-- The project moved to github.com/lakshya16157/midtown-madness-3-native. Check for updates finds it by itself.
 
 ## 2.8.9
 - Photo mode (issue #59): F2 now stops the race at the very next frame and lets it go at full speed at once. Before, the race slowed down into the hold and sped up out of it over half a second.

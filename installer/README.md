@@ -1,7 +1,7 @@
 # MM3 Setup (the installer)
 
 Players: you do not need this folder. Download `MM3-Setup.exe` from the
-[latest release](https://github.com/lakshya16157/midtown-madness-3-native/releases/latest)
+[latest release](https://github.com/lakshya16157/midtown-madness-3-PC-Native/releases/latest)
 and follow the steps at the top of the [main README](../README.md).
 
 This folder holds the source for that installer, for developers.

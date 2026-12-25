@@ -48,7 +48,7 @@ It installs to ~/Games/Midtown Madness 3 by default and adds a Desktop and appli
 Start the game with the entry or with: sh ~/Games/"Midtown Madness 3"/play-midtown-madness-3.sh
 
 Uninstall (keeps your saves):  sh install.sh --uninstall
-Problems: https://github.com/lakshya16157/midtown-madness-3-native/issues
+Problems: https://github.com/lakshya16157/midtown-madness-3-PC-Native/issues
 """
 
 EXECUTABLE = {"install.sh", "installer.py", "payload/mm3_recomp"}

@@ -55,17 +55,17 @@ TITLE = "Midtown Madness 3 - Setup"
 # By the project's number, which stays when it is renamed; the downloads then carry the new name, so only the
 # owner is checked (up to 2.8.11 the name was too).
 RELEASES_API = "https://api.github.com/repositories/1413789897/releases/latest"
-RELEASES_PAGE = "https://github.com/lakshya16157/midtown-madness-3-native/releases/latest"
+RELEASES_PAGE = "https://github.com/lakshya16157/midtown-madness-3-PC-Native/releases/latest"
 RELEASE_ASSET_PREFIX = "https://github.com/lakshya16157/"
 SETUP_ASSET = "MM3-Setup.exe"
-ISSUES_URL = "https://github.com/lakshya16157/midtown-madness-3-native/issues/new"
+ISSUES_URL = "https://github.com/lakshya16157/midtown-madness-3-PC-Native/issues/new"
 MM3_TITLE_ID = 0x4D53002A   # in default.xbe's certificate; every release of the game has it
 # The extra cars add ~1.5 GB to the game's own files; the exe, launcher and logs ~0.3 GB.
 EXTRA_CARS_BYTES, BASE_EXTRA_BYTES = 1_500_000_000, 300_000_000
 SHORTCUT_NAME = "Midtown Madness 3.desktop" if sys.platform.startswith("linux") else "Midtown Madness 3.lnk"
 DISC_FILES = "setup-disc-files.json"   # beside setup-options.json: the disc's files, for checks without the image
 # The car toolkit is in the project repository (it needs Python), not in the install.
-CAR_WORKSHOP_URL = "https://github.com/lakshya16157/midtown-madness-3-native/tree/main/tools/car-mods"
+CAR_WORKSHOP_URL = "https://github.com/lakshya16157/midtown-madness-3-PC-Native/tree/main/tools/car-mods"
 CAR_WORKSHOP_TEXT = (
     "Car Workshop is the project's car toolkit. With it you can change the new cars: their physics "
     "(engine, weight, grip, gears, brakes and more), names, menu ratings, speedometers and which body each one uses, "

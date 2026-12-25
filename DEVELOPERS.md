@@ -410,8 +410,8 @@ Most examples use PowerShell 7 (`pwsh`); the pinned-version commands below use
 Windows' built-in `powershell` and also work with `pwsh`.
 
 ```powershell
-git clone --recurse-submodules https://github.com/lakshya16157/midtown-madness-3-native.git
-cd midtown-madness-3-native
+git clone --recurse-submodules https://github.com/lakshya16157/midtown-madness-3-PC-Native.git
+cd midtown-madness-3-PC-Native
 pwsh scripts\setup.ps1 -Iso "D:\Games\Midtown Madness 3 (USA).iso"
 pwsh scripts\play.ps1            # -Keyboard to drive with the keyboard
 ```
@@ -447,7 +447,7 @@ The app is built on Linux from the same sources and the same generated code: [an
 
 ### Current version on main
 
-The default [main branch](https://github.com/lakshya16157/midtown-madness-3-native/tree/main)
+The default [main branch](https://github.com/lakshya16157/midtown-madness-3-PC-Native/tree/main)
 contains the square bottom-left race map, aligned corner routes and markers,
 useful file/crash diagnostics, desktop shortcuts and icons, native tree
 physics/audio fixes, and car workshop improvements. The tested runtime remains
@@ -463,7 +463,7 @@ The normal clone and setup instructions above include these updates. Run
 
 ### Reproduce an earlier version (`v2026.10.12.3`)
 
-The tag **[v2026.10.12.3](https://github.com/lakshya16157/midtown-madness-3-native/tree/v2026.10.12.3)**
+The tag **[v2026.10.12.3](https://github.com/lakshya16157/midtown-madness-3-PC-Native/tree/v2026.10.12.3)**
 pins this fork's gameplay improvements at that snapshot: race/menu loading and heap fixes, building
 detail fades, visibility and rendering work, corrected imported-car shadow
 generation, and the ten researched car presets with their gearing and gauges.
@@ -482,7 +482,7 @@ Xbox C alone does not contain this fork's native hooks, runtime patch or car dat
 Build this checkout in a separate directory, using your own supported disc image:
 
 ```powershell
-git clone --branch v2026.10.12.3 --recurse-submodules https://github.com/lakshya16157/midtown-madness-3-native.git mm3-improved
+git clone --branch v2026.10.12.3 --recurse-submodules https://github.com/lakshya16157/midtown-madness-3-PC-Native.git mm3-improved
 cd mm3-improved
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup.ps1 -Iso "D:\Games\Midtown Madness 3 (USA).iso"
 tools\venv\Scripts\python.exe tools\car-mods\prepare.py --config tools\car-mods\cars.json --apply

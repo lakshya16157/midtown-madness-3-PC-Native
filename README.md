@@ -17,9 +17,9 @@ stays free.
 
 | Your system | Download |
 |---|---|
-| **Windows 10/11** | **[MM3-Setup.exe](https://github.com/lakshya16157/midtown-madness-3-native/releases/latest)** (under **Assets**) |
-| **Linux and Steam Deck** | **[MM3-Linux-x86_64.tar.gz](https://github.com/lakshya16157/midtown-madness-3-native/releases/latest)**, see [Linux and Steam Deck](#linux-and-steam-deck) |
-| **Android 11 or newer** | **[MM3-Android-1.1.apk](https://github.com/lakshya16157/midtown-madness-3-native/releases/tag/android-v1.1)** (under **Assets**), see [Android](#android) |
+| **Windows 10/11** | **[MM3-Setup.exe](https://github.com/lakshya16157/midtown-madness-3-PC-Native/releases/latest)** (under **Assets**) |
+| **Linux and Steam Deck** | **[MM3-Linux-x86_64.tar.gz](https://github.com/lakshya16157/midtown-madness-3-PC-Native/releases/latest)**, see [Linux and Steam Deck](#linux-and-steam-deck) |
+| **Android 11 or newer** | **[MM3-Android-1.1.apk](https://github.com/lakshya16157/midtown-madness-3-PC-Native/releases/tag/android-v1.1)** (under **Assets**), see [Android](#android) |
 
 ## Install and play
 
@@ -275,7 +275,7 @@ players, is in [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md).
 The native build runs on the Vulkan renderer, the same one Windows can use, so it plays as smoothly as on
 Windows; this is the way to play on the Steam Deck.
 
-Download **`MM3-Linux-x86_64.tar.gz`** from the [latest release](https://github.com/lakshya16157/midtown-madness-3-native/releases),
+Download **`MM3-Linux-x86_64.tar.gz`** from the [latest release](https://github.com/lakshya16157/midtown-madness-3-PC-Native/releases),
 unpack it and run the installer. You need your own game image (`.iso`), Python 3.9 or newer
 (`python3-tk` for the window), a Vulkan graphics driver and about 10 GB of free space:
 
@@ -290,7 +290,7 @@ It installs to `~/Games/Midtown Madness 3`, adds a Desktop and applications-menu
 with glibc 2.35+, including the Steam Deck's SteamOS). Unlike Windows, the downloadable races' loading
 screens are not drawn (they keep the car picture), and Setup does not update itself: download the new
 tarball. Saves and settings are kept when you install again. Please report problems on the
-[issue page](https://github.com/lakshya16157/midtown-madness-3-native/issues).
+[issue page](https://github.com/lakshya16157/midtown-madness-3-PC-Native/issues).
 
 **Steam Deck tip:** Steam's own frame limit (Quick Access menu, Performance) caps every game. If the game stays
 at 40 fps whatever you choose in its settings, set that frame limit to **Off**.
@@ -321,7 +321,7 @@ A native app for 64-bit ARM phones and tablets, drawn with Vulkan. The app conta
 game from your own disc image.
 
 1. Copy your own disc image (`.iso`, European, USA or Japanese disc) to the phone or tablet.
-2. On the device, open the [Android release](https://github.com/lakshya16157/midtown-madness-3-native/releases?q=android&expanded=true), download the **`.apk`** under
+2. On the device, open the [Android release](https://github.com/lakshya16157/midtown-madness-3-PC-Native/releases?q=android&expanded=true), download the **`.apk`** under
    **Assets** and open it. Android asks once to allow installing apps from your browser or file manager.
 3. Open **Midtown Madness 3**, tap **Choose the disc image** and pick the file. After a few minutes, tap **Play**.
    You can delete the `.iso` afterwards.
@@ -337,7 +337,7 @@ If you already have the PC version, you can copy its folder to the device and ch
 - **Updates:** the app looks for a new version once a day and offers it with one button. Your game files and saves stay.
 - **Tested on** two devices so far, with test versions: Honor MagicPad 2 (1080p, 60 fps) and Redmi Note 13 Pro+ 5G (540p, 60 fps).
   If something goes wrong on yours, use **Save logs for a bug report** on the start screen and
-  [open an issue](https://github.com/lakshya16157/midtown-madness-3-native/issues).
+  [open an issue](https://github.com/lakshya16157/midtown-madness-3-PC-Native/issues).
 
 The Android parts and how to build them are in [android/](android/README.md).
 
@@ -363,7 +363,7 @@ The Android parts and how to build them are in [android/](android/README.md).
   (a picture sheet and a table) next to the log in `logs`. Attach the newest log and F9
   files to your issue, then untick the box (it costs a little speed).
 - **Something else:** the game writes `logs\last-run.log` in the install folder.
-  [Open an issue](https://github.com/lakshya16157/midtown-madness-3-native/issues) and
+  [Open an issue](https://github.com/lakshya16157/midtown-madness-3-PC-Native/issues) and
   attach it.
 
 Your saves are kept when you run Setup again.
