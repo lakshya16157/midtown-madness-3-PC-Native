@@ -19,7 +19,7 @@ index 552d7b27..10e69dd7 100644
  add_subdirectory(src/video)
  
 diff --git a/cmake/Nv2aSdlgpu.cmake b/cmake/Nv2aSdlgpu.cmake
-index f16b2e65..5c23cace 100644
+index f16b2e65..9393d858 100644
 --- a/cmake/Nv2aSdlgpu.cmake
 +++ b/cmake/Nv2aSdlgpu.cmake
 @@ -31,7 +31,8 @@ function(xbr_sdlgpu_shaders gen out)
@@ -63,7 +63,7 @@ index f16b2e65..5c23cace 100644
      set(${out} ${_shader_headers} PARENT_SCOPE)
  endfunction()
  
-@@ -98,5 +123,13 @@ function(xbr_nv2a_sdlgpu_target target)
+@@ -98,5 +123,16 @@ function(xbr_nv2a_sdlgpu_target target)
      target_include_directories(${target} PRIVATE ${_gen}
          ${_xbr_sdlgpu_root}/src ${_xbr_sdlgpu_root}/src/video)
      target_link_libraries(${target} PRIVATE SDL3::SDL3)
@@ -73,6 +73,9 @@ index f16b2e65..5c23cace 100644
 +            add_subdirectory(${_xbr_sdlgpu_root}/src/platform ${CMAKE_CURRENT_BINARY_DIR}/platform)
 +        endif()
 +        target_link_libraries(${target} PRIVATE platform m)
++    else()
++        # The renderer tells the platform how to stop its builder threads.
++        target_sources(${target} PRIVATE ${_xbr_sdlgpu_root}/src/platform/recomp_exit_hook.c)
 +    endif()
 +    target_compile_definitions(${target} PRIVATE XBOXRECOMP_SDL3=1
 +        # A test draws on one thread and leaves the player's pipeline list alone.
@@ -48373,7 +48376,7 @@ index 00000000..d09ca8d9
 +    return 0;
 +}
 diff --git a/tests/kernel_dispatch/nv2a_texaddr_test.c b/tests/kernel_dispatch/nv2a_texaddr_test.c
-index 97c19755..3166c199 100644
+index 97c19755..63e3954b 100644
 --- a/tests/kernel_dispatch/nv2a_texaddr_test.c
 +++ b/tests/kernel_dispatch/nv2a_texaddr_test.c
 @@ -24,7 +24,7 @@ static uint32_t test_ram[64];
@@ -48385,11 +48388,8 @@ index 97c19755..3166c199 100644
  uint32_t g_xbox_image_lo, g_xbox_image_hi;
  static uint32_t test_frame_flips;
  void xbox_Nv2aFrameCounterFlip(void) { test_frame_flips++; }
-@@ -38,8 +38,14 @@ void xbox_Nv2aNop(uint32_t param) { (void)param; native_nops++; }
- void nv2a_vsh_set_load_slot(uint32_t slot) { (void)slot; STUB_HIT("nv2a_vsh_set_load_slot"); }
- void nv2a_vsh_program_word(uint32_t word) { (void)word; STUB_HIT("nv2a_vsh_program_word"); }
+@@ -40,6 +40,11 @@ void nv2a_vsh_program_word(uint32_t word) { (void)word; STUB_HIT("nv2a_vsh_progr
  void nv2a_vsh_set_start_slot(uint32_t slot) { (void)slot; STUB_HIT("nv2a_vsh_set_start_slot"); }
-+void nv2a_vsh_constant_words(const uint32_t *words, uint32_t n) { (void)words; (void)n; STUB_HIT("nv2a_vsh_constant_words"); }
  void nv2a_vsh_set_constant_load(uint32_t index) { (void)index; STUB_HIT("nv2a_vsh_set_constant_load"); }
  void nv2a_vsh_constant_word(uint32_t word) { (void)word; }
 +void nv2a_vsh_constant_words(const uint32_t *words, uint32_t n) { (void)words; (void)n; }
@@ -48400,15 +48400,7 @@ index 97c19755..3166c199 100644
  static uint32_t test_vsh_state;
  size_t nv2a_vsh_state_size(void) { return sizeof test_vsh_state; }
  void nv2a_vsh_state_save(void *out) { memcpy(out, &test_vsh_state, sizeof test_vsh_state); }
-@@ -60,6 +66,7 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
-                       uint32_t lo, uint32_t hi, const float (*pos)[4])
- { (void)st; (void)topology; (void)attr; (void)def; (void)program; (void)idx; (void)ni;
-   (void)lo; (void)hi; (void)pos; STUB_HIT("nv2a_d3d_draw_ub"); }
-+void nv2a_d3d_hold_frame(void) { STUB_HIT("nv2a_d3d_hold_frame"); }
- int nv2a_d3d_widescreen(void) { STUB_HIT("nv2a_d3d_widescreen"); return 0; }
- int nv2a_d3d_init(void) { return 1; }
- static uint32_t replay_observed_color;
-@@ -74,6 +81,8 @@ void nv2a_d3d_flip_present(uint32_t surface_addr, uint32_t pitch, int show)
+@@ -74,6 +79,8 @@ void nv2a_d3d_flip_present(uint32_t surface_addr, uint32_t pitch, int show)
  void nv2a_d3d_zpass_enable(int on) { (void)on; STUB_HIT("nv2a_d3d_zpass_enable"); }
  void nv2a_d3d_zpass_clear(void) { STUB_HIT("nv2a_d3d_zpass_clear"); }
  uint32_t nv2a_d3d_zpass_read(void) { STUB_HIT("nv2a_d3d_zpass_read"); return 0; }
@@ -52862,17 +52854,10 @@ index 00000000..8acfbc56
 +static void prof_end(void) { int k, i, b; if (!pwk) return; pstop = 1; WaitForSingleObject(pwk, INFINITE); printf("samples %d\n", psamples);
 +    for (k = 0; k < 60; k++) { for (b = 0, i = 1; i < pfn; i++) if (pf[i].inc > pf[b].inc) b = i; if (pf[b].inc * 200 < psamples) break; printf("  %5.1f%% incl %5.1f%% self  %s\n", 100.0 * pf[b].inc / psamples, 100.0 * pf[b].self / psamples, pf[b].n); pf[b].inc = -1; } }
 diff --git a/tests/nv2a_exec_stubs.c b/tests/nv2a_exec_stubs.c
-index b3c6af1f..bc717e00 100644
+index b3c6af1f..be5cbd51 100644
 --- a/tests/nv2a_exec_stubs.c
 +++ b/tests/nv2a_exec_stubs.c
-@@ -14,9 +14,15 @@ void nv2a_d3d_clear(const void *st, uint32_t flags, uint32_t color, uint32_t zst
- { (void)st; (void)flags; (void)color; (void)zstencil; (void)x0; (void)y0; (void)x1; (void)y1; }
- void nv2a_d3d_draw_ub(void) {}
- void nv2a_d3d_flip_present(uint32_t va, uint32_t pitch, int now) { (void)va; (void)pitch; (void)now; }
-+void nv2a_d3d_hold_frame(void) {}
-+void nv2a_d3d_world_tris(void) {}
-+void nv2a_d3d_distance_fog(void) {}
-+void nv2a_d3d_sky_fog_ramp(void) {}
+@@ -17,6 +17,8 @@ void nv2a_d3d_flip_present(uint32_t va, uint32_t pitch, int now) { (void)va; (vo
  void nv2a_d3d_zpass_enable(int on) { (void)on; }
  void nv2a_d3d_zpass_clear(void) {}
  uint32_t nv2a_d3d_zpass_read(void) { return 0; }
