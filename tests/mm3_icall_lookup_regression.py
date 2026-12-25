@@ -3,9 +3,10 @@ by all threads gives the manual entry if there is one, else the generated
 function, exactly as RECOMP_ICALL's two lookups in order, and asks each only
 once per address."""
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
+
+import cc
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -59,8 +60,7 @@ int main(void)
 
 
 def main():
-    if not shutil.which("cl"):
-        raise SystemExit("Run scripts/enter-env.ps1 first.")
+    cc.require_compiler()
     with tempfile.TemporaryDirectory(prefix="mm3-icall-lookup-") as temporary:
         folder = Path(temporary)
         (folder / "contract.c").write_text(CONTRACT)
@@ -68,7 +68,7 @@ def main():
         # The per-thread memo of the manual answer is the toolkit's
         # recomp_lookup_memoized: compile the real one beside the production file.
         kernel = ROOT / "tools/xboxrecomp/src/kernel"
-        subprocess.run(["cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11", "/I" + str(ROOT / "src"),
+        cc.run(["cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11", "/I" + str(ROOT / "src"),
                         "/I" + str(kernel), "/I" + str(ROOT / "tools/xboxrecomp/src"),
                         "/I" + str(ROOT / "tools/xboxrecomp/include"), str(folder / "contract.c"),
                         str(ROOT / "src/mm3_runtime_entries.c"), str(kernel / "recomp_lookup_cache.c"),

@@ -186,7 +186,6 @@ int main(int argc,char **argv){
 
 
 def main():
-    cc.skip_unless_windows('the contract includes windows.h')
     cc.require_compiler()
     cmake = (ROOT / 'CMakeLists.txt').read_text()
     assert 'list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_0016AEDB sub_000E1F49 sub_001D137B)' in cmake

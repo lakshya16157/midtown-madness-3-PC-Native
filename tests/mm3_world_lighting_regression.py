@@ -10,6 +10,8 @@ import subprocess
 import tempfile
 import zipfile
 
+import cc
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -311,8 +313,7 @@ int main(int argc,char **argv)
 
 
 def main():
-    if not shutil.which("cl"):
-        raise SystemExit("Run scripts/enter-env.ps1 first.")
+    cc.require_compiler()
     getter = generated("sub_000FF19A").replace("sub_000FF19A(void)", "sub_000FF19A_original(void)")
     draw = generated("sub_00230DEE")
     assert "PUSH32(esp, 0x00230F75u); RECOMP_ABI_CALL(0x000FF19Au, sub_000FF19A)" in draw
@@ -354,7 +355,7 @@ def main():
         (folder / "native_quad.inc").write_text(quad)
         source, executable = folder / "contract.c", folder / "contract.exe"
         source.write_text(SOURCE)
-        subprocess.run(["cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11",
+        cc.run(["cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11",
                         "/D_CRT_SECURE_NO_WARNINGS", "/I" + str(folder),
                         "/I" + str(ROOT / "src"), "/I" + str(ROOT / "tools/xboxrecomp/include"),
                         "/Fo:" + str(folder / "contract.obj"), "/Fe:" + str(executable), str(source)],

@@ -5,10 +5,13 @@ import shutil
 import subprocess
 import tempfile
 
+import cc
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
+    cc.skip_unless_windows("a dialog and its resources")
     if not shutil.which("cl") or not shutil.which("rc"):
         raise SystemExit("Run scripts/enter-env.ps1 first so cl.exe and rc.exe are available.")
     with tempfile.TemporaryDirectory(prefix="mm3-display-ui-") as temporary:

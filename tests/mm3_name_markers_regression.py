@@ -5,6 +5,8 @@ import shutil
 import subprocess
 import tempfile
 
+import cc
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -20,8 +22,7 @@ def generated_function(name):
 def main():
     cmake = ROOT / "tools/venv/Lib/site-packages/cmake/data/bin/cmake.exe"
     cmake = str(cmake) if cmake.exists() else shutil.which("cmake")
-    if not shutil.which("cl") or not cmake:
-        raise SystemExit("Run scripts/enter-env.ps1 first so cl.exe and CMake are available.")
+    cc.require_compiler()
     owner = generated_function("sub_001093BB")
     packer = generated_function("sub_00069807")
     conversion = generated_function("sub_001F0399")
@@ -77,7 +78,7 @@ def main():
                                               "void sub_00069807_original(void)"))
         shutil.copyfile(ROOT / "src/mm3_recomp_types.h", folder / "recomp_types.h")
         executable = folder / "contract.exe"
-        subprocess.run(["cl", "/nologo", "/W3", "/WX", "/wd4102", "/Od", "/std:c11",
+        cc.run(["cl", "/nologo", "/W3", "/WX", "/wd4102", "/Od", "/std:c11",
                         "/D_CRT_SECURE_NO_WARNINGS", "/I" + str(folder),
                         "/I" + str(ROOT / "tools/xboxrecomp/include"),
                         str(ROOT / "tests/mm3_name_markers_contract.c"),

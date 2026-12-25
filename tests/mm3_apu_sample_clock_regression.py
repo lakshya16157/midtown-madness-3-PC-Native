@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import tempfile
 
+import cc
+
 ROOT = Path(__file__).resolve().parents[1]
 CORE = ROOT / "tools/xboxrecomp/src/apu/apu_core.c"
 LOWER = re.compile(r"    \{ uint32_t _icall_esp = g_esp;\n    \{ uint32_t _icall_target = MEM32\(0x361FF4\);"
@@ -28,8 +30,7 @@ def native_owner(name):
 
 
 def main():
-    if not shutil.which("cl"):
-        raise SystemExit("Run scripts/enter-env.ps1 first.")
+    cc.require_compiler()
     core = CORE.read_text()
     se_frame = core[core.index("static void se_frame(MCPXAPUState *d)"):]
     se_frame = se_frame[:se_frame.index("\n}\n")]
@@ -51,7 +52,7 @@ def main():
         (folder / "native_clock.inc").write_text(native)
         shutil.copyfile(ROOT / "src/mm3_recomp_types.h", folder / "recomp_types.h")
         executable = folder / "contract.exe"
-        subprocess.run(["cl", "/nologo", "/W3", "/WX", "/wd4102", "/Od", "/std:c11",
+        cc.run(["cl", "/nologo", "/W3", "/WX", "/wd4102", "/Od", "/std:c11",
                         "/I" + str(folder), "/I" + str(ROOT / "tools/xboxrecomp/include"),
                         str(ROOT / "tests/mm3_apu_sample_clock_contract.c"),
                         "/Fo:" + str(folder / "contract.obj"), "/Fe:" + str(executable)],

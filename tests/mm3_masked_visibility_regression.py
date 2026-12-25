@@ -9,12 +9,13 @@ import argparse
 import hashlib
 from pathlib import Path
 import re
-import shutil
 import struct
 import subprocess
 import tempfile
 
 import mm3_x87_exp_regression as common
+
+import cc
 
 ROOT = common.ROOT
 BASE = 0x10000
@@ -101,8 +102,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--benchmark', action='store_true')
     args = parser.parse_args()
-    if not shutil.which('cl'):
-        raise SystemExit('Run scripts/enter-env.ps1 first so cl.exe is available.')
+    # The raw cases run in all four rounding modes; GCC and Clang move signs
+    # through products unless told that the mode can change.
+    rounding = [] if cc.require_compiler() == 'msvc' else ['/fp:strict']
     owners = []
     for path in (ROOT / 'src/recomp/gen').glob('*.c'):
         match = re.search(r'void sub_001C7B15\(void\)\n\{.*?\n\}', path.read_text(), re.S)
@@ -121,8 +123,9 @@ def main():
         seam_fixture(folder, body)
         (folder / 'masked_visibility_oracle.inc').write_text(oracle)
         executable = folder / 'contract.exe'
-        subprocess.run([
+        cc.run([
             'cl', '/nologo', '/w', '/O2', '/Ob1', '/std:c11',
+            *rounding,
             '/D_CRT_SECURE_NO_WARNINGS', '/DRECOMP_GENERATED_CODE',
             '/I' + str(folder), '/I' + str(ROOT / 'src/recomp/gen'),
             str(ROOT / 'tests/mm3_masked_visibility_contract.c'),
@@ -143,8 +146,9 @@ def main():
                                     f'#include "{bad_source.as_posix()}"', 1)
         bad_contract = folder / 'bad_contract.c'
         bad_contract.write_text(contract)
-        subprocess.run([
+        cc.run([
             'cl', '/nologo', '/w', '/O2', '/Ob1', '/std:c11',
+            *rounding,
             '/D_CRT_SECURE_NO_WARNINGS', '/DRECOMP_GENERATED_CODE',
             '/I' + str(folder), '/I' + str(ROOT / 'src/recomp/gen'),
             str(bad_contract), '/Fo:' + str(folder / 'bad.obj'),

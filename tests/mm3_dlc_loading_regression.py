@@ -71,7 +71,10 @@ def check_screens(loading):
     with zipfile.ZipFile(path) as dvd:
         made = loading.screens(dvd, races=keys)
         names = {name.lower(): name for name in dvd.namelist()}
-        assert len(made) == len(keys) * len(loading.LANGUAGES), sorted(made)
+        # A disc has its own market's languages (the US one: English and French).
+        languages = [language for language in loading.LANGUAGES
+                     if f"loadingscreens/{language}/paris/blitz/loading00.tga".lower() in names]
+        assert "English" in languages and len(made) == len(keys) * len(languages), sorted(made)
         for name, blob in made.items():
             _, language, city, mode, file = name.split("/")
             number = int(file[len("Loading"):len("Loading") + 2])
@@ -98,7 +101,7 @@ def check_screens(loading):
             assert red > 400 and green > 20 and blue > len(pixels) // 2, (name, red, green, blue)
     listed = loading.ini(made).decode("ascii").splitlines()
     assert listed[0].startswith("#") and sorted(listed[1:]) == sorted(
-        f"{language}/{key.rsplit('/', 1)[0]}/{key.rsplit('/', 1)[1]}" for key in keys for language in loading.LANGUAGES)
+        f"{language}/{key.rsplit('/', 1)[0]}/{key.rsplit('/', 1)[1]}" for key in keys for language in languages)
     print(f"PASS: {len(made)} loading screens in the retail format: new title, map with the route and "
           "description; the picture and hints untouched; Data/mm3_dlc_loading.ini lists them")
 

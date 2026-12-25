@@ -19,12 +19,13 @@ import hashlib
 import importlib.util
 import io
 import re
-import shutil
 import subprocess
 import tarfile
 import tempfile
 import urllib.request
 import zipfile
+
+import cc
 
 ROOT = Path(__file__).resolve().parents[1]
 LUA_URL = "https://www.lua.org/ftp/lua-4.0.1.tar.gz"
@@ -43,8 +44,7 @@ def lua4():
     exe = LUA_DIR / "lua4.exe"
     if exe.is_file():
         return exe
-    if not shutil.which("cl"):
-        raise SystemExit("Run scripts/enter-env.ps1 first so cl.exe can build Lua 4.0.1.")
+    cc.require_compiler()
     LUA_DIR.mkdir(parents=True, exist_ok=True)
     data = urllib.request.urlopen(LUA_URL, timeout=60).read()
     if hashlib.sha256(data).hexdigest() != LUA_SHA256:
@@ -60,7 +60,7 @@ def lua4():
         src = folder / "lua-4.0.1"
         sources = [p for p in (src / "src").glob("*.c") if p.name != "ltests.c"]
         sources += list((src / "src" / "lib").glob("*.c")) + [src / "src" / "lua" / "lua.c"]
-        subprocess.run(["cl", "/nologo", "/O1", "/w", "/I" + str(src / "include"), "/I" + str(src / "src"),
+        cc.run(["cl", "/nologo", "/O1", "/w", "/I" + str(src / "include"), "/I" + str(src / "src"),
                         "/Fe:" + str(exe), *map(str, sources)], check=True, cwd=folder,
                        stdout=subprocess.DEVNULL)
     return exe
@@ -622,7 +622,7 @@ int main(void)
         (folder / "game_files" / "Data").mkdir(parents=True)
         (folder / "game_files" / "Data" / "mm3_circuits.ini").write_bytes(ini)
         (folder / "names.c").write_text(program)
-        subprocess.run(["cl", "/nologo", "/W4", "/WX", "/std:c11", "/D_CRT_SECURE_NO_WARNINGS",
+        cc.run(["cl", "/nologo", "/W4", "/WX", "/std:c11", "/D_CRT_SECURE_NO_WARNINGS",
                         "/Fe:" + str(folder / "names.exe"), str(folder / "names.c")],
                        check=True, cwd=folder, stdout=subprocess.DEVNULL)
         subprocess.run([str(folder / "names.exe")], check=True, cwd=folder, stdout=subprocess.DEVNULL)
@@ -655,7 +655,11 @@ def check_prepare(prepare_module, circuits):
         # src/mm3_dlc_races.c and deflated like the retail ones.
         listed = [line for line in output["Data/mm3_dlc_loading.ini"].decode("ascii").splitlines()
                   if line and not line.startswith("#")]
-        assert len(listed) == 200, len(listed)
+        # 40 races in each language the disc has (the US one: English and French).
+        names = {name.lower() for name in dvd.namelist()}
+        languages = [language for language in ("English", "French", "German", "Italian", "Spanish")
+                     if f"loadingscreens/{language}/paris/blitz/loading00.tga".lower() in names]
+        assert "English" in languages and len(listed) == 40 * len(languages), len(listed)
         for key in listed:
             language, city, mode, number = key.split("/")
             info = dvd.getinfo(f"LoadingScreens/{language}/{city}/{mode}/Loading{number}_mm3.tga")

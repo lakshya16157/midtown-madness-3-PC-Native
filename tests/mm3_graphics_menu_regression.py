@@ -4,17 +4,18 @@ import shutil
 import subprocess
 import tempfile
 
+import cc
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
-    if not shutil.which("cl"):
-        raise SystemExit("Run scripts/enter-env.ps1 first so cl.exe is available.")
+    cc.require_compiler()
     with tempfile.TemporaryDirectory(prefix="mm3-graphics-menu-") as temporary:
         folder = Path(temporary)
         executable = folder / "contract.exe"
         shutil.copyfile(ROOT / "src/mm3_recomp_types.h", folder / "recomp_types.h")
-        subprocess.run([
+        cc.run([
             "cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11", "/D_CRT_SECURE_NO_WARNINGS",
             "/I" + str(folder), "/I" + str(ROOT / "src"),
             "/I" + str(ROOT / "tools/xboxrecomp/include"),

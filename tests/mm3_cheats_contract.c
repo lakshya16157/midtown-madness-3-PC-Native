@@ -26,7 +26,16 @@ void xbox_InputSetBlocked(int value) { blocked = value; }
 void mm3_photo_take(void) {}                   /* photo mode has its own contract */
 void nv2a_d3d_set_hud_hidden(int hidden) { (void)hidden; }
 int mm3_pause_frozen(void) { return frozen; }  /* F2 holding the race */
+#ifdef _WIN32
 DWORD WINAPI test_XInputGetState(DWORD port, XINPUT_STATE *s) { (void)port; (void)s; return ERROR_DEVICE_NOT_CONNECTED; }
+#else   /* the POSIX layer's XInputGetState asks the runtime for a pad: none here */
+uint32_t xbox_InputHostPad(uint32_t port, uint16_t *buttons, uint8_t *lt, uint8_t *rt,
+                           int16_t *lx, int16_t *ly, int16_t *rx, int16_t *ry)
+{
+    (void)port; (void)buttons; (void)lt; (void)rt; (void)lx; (void)ly; (void)rx; (void)ry;
+    return ERROR_DEVICE_NOT_CONNECTED;
+}
+#endif
 
 /* sub_001EA16C as the game runs it: [R^T 0; -P R^T 1] from camera+0x10. */
 void sub_001EA16C_original(void)

@@ -1,17 +1,18 @@
 """Build real PVIDEO snapshot/overlay code; optional --benchmark uses no GPU."""
 from pathlib import Path
+import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
+
+import cc
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
-    if not shutil.which('cl'):
-        raise SystemExit('Run scripts/enter-env.ps1 first.')
+    cc.require_compiler()
     core = (ROOT / 'tools/xboxrecomp/src/nv2a/nv2a_core.c').read_text()
     bodies = []
     for result, name in [('uint64_t', 'pvideo_read'), ('void', 'pvideo_write')]:
@@ -28,8 +29,9 @@ def main():
             'size_t g_xbox_total_ram = 64u * 1024u * 1024u;\n'
             'void *fbw_native_window(void) { return NULL; }\n')
         executable = folder / 'pvideo.exe'
-        subprocess.run(['cl', '/nologo', '/O2', '/Ob1', '/MD', '/W3', '/std:c11',
+        cc.run(['cl', '/nologo', '/O2', '/Ob1', '/MD', '/W3', '/std:c11',
             '/D_CRT_SECURE_NO_WARNINGS', '/I' + str(folder),
+            *(['/DXBOXRECOMP_SDL3'] if os.name != 'nt' else []),      # the window backend there is
             '/I' + str(ROOT / 'tools/xboxrecomp/src'),
             str(ROOT / 'tools/xboxrecomp/tests/nv2a_pvideo_snapshot/test_main.c'),
             str(folder / 'host_stubs.c'),

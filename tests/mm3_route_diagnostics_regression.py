@@ -1,9 +1,10 @@
 """Exercise the real route observer and exact generated-source seam anchors."""
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
+
+import cc
 
 ROOT = Path(__file__).resolve().parents[1]
 FUNCTIONS = ('sub_0013AB27', 'sub_0024FA01', 'sub_0024F917', 'sub_0024F964')
@@ -214,15 +215,14 @@ file(WRITE "${{OUTPUT}}" "${{source}}")
 
 
 def main():
-    if not shutil.which('cl'):
-        raise SystemExit('Run scripts/enter-env.ps1 first.')
+    cc.require_compiler()
     with tempfile.TemporaryDirectory(prefix='mm3-route-diagnostics-') as temporary:
         folder = Path(temporary)
         seams(folder)
         source, executable = folder / 'contract.c', folder / 'contract.exe'
         source.write_text(HARNESS)
         for optimization in ('/Od', '/O2'):
-            subprocess.run(['cl', '/nologo', '/W4', optimization, '/std:c11',
+            cc.run(['cl', '/nologo', '/W4', optimization, '/std:c11',
                 '/D_CRT_SECURE_NO_WARNINGS', '/I' + str(ROOT / 'src'),
                 '/I' + str(ROOT / 'tools/xboxrecomp/include'),
                 '/Fo:' + str(folder / 'contract.obj'), '/Fe:' + str(executable),

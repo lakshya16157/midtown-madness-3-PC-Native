@@ -55,10 +55,16 @@ static void write_config(const char *contents)
 
 static void no_temporary_files(void)
 {
+#ifndef _WIN32
+    glob_t found;
+    assert(glob("display.ini.*", 0, NULL, &found) == GLOB_NOMATCH);
+    globfree(&found);
+#else
     WIN32_FIND_DATAA data;
     HANDLE find = FindFirstFileA("display.ini.*.tmp", &data);
     assert(find == INVALID_HANDLE_VALUE);
     assert(GetLastError() == ERROR_FILE_NOT_FOUND);
+#endif
 }
 
 static void persistence(void)
@@ -66,7 +72,9 @@ static void persistence(void)
     MM3DisplaySettings expected, loaded, invalid;
     char error[256], stale[128];
     FILE *file;
+#ifdef _WIN32
     HANDLE locked;
+#endif
     mm3_display_settings_defaults(&expected, NULL);
     assert(expected.minimap_improved == 1);
     loaded = expected;
@@ -166,6 +174,7 @@ static void persistence(void)
     assert(mm3_display_settings_load(&loaded, error, sizeof error));
     equal_settings(&loaded, &expected);
 
+#ifdef _WIN32       /* an open file does not stop a rename elsewhere */
     /* Sharing restrictions make the atomic replace fail after writing its
      * temp. The old settings remain intact and the failed temp is removed. */
     locked = CreateFileA("display.ini", GENERIC_READ, FILE_SHARE_READ, NULL,
@@ -176,6 +185,7 @@ static void persistence(void)
     assert(!mm3_display_settings_save(&invalid, error, sizeof error));
     assert(strstr(error, "replace"));
     CloseHandle(locked);
+#endif
     assert(mm3_display_settings_load(&loaded, error, sizeof error));
     equal_settings(&loaded, &expected);
     no_temporary_files();
@@ -374,16 +384,22 @@ static void distance_compatibility(void)
     clear_environment();
 }
 
+#ifdef _WIN32
+#define SEPARATOR "\\"
+#else
+#define SEPARATOR "/"
+#endif
+
 static void paths(const char *folder)
 {
     MM3DisplaySettings expected, loaded;
     char error[256], path[4096], directory[4096], tiny[1];
     environment("MM3_DISPLAY_CONFIG", NULL);
     environment("LOCALAPPDATA", folder);
-    snprintf(directory, sizeof directory, "%s\\MM3Recomp", folder);
+    snprintf(directory, sizeof directory, "%s" SEPARATOR "MM3Recomp", folder);
     assert(GetFileAttributesA(directory) == INVALID_FILE_ATTRIBUTES);
     assert(mm3_display_settings_path(path, sizeof path, error, sizeof error));
-    assert(strstr(path, "MM3Recomp\\display.ini"));
+    assert(strstr(path, "MM3Recomp" SEPARATOR "display.ini"));
     assert(GetFileAttributesA(directory) == INVALID_FILE_ATTRIBUTES);
     mm3_display_settings_defaults(&expected, "Quality");
     assert(mm3_display_settings_save(&expected, error, sizeof error));
@@ -394,12 +410,20 @@ static void paths(const char *folder)
     assert(!mm3_display_settings_path(tiny, sizeof tiny, error, sizeof error));
     assert(!tiny[0] && *error);
 
+#ifdef _WIN32
     assert(_wputenv_s(L"MM3_DISPLAY_CONFIG", L"display-\u00e9-\u4e2d.ini") == 0);
+#else
+    environment("MM3_DISPLAY_CONFIG", "display-\u00e9-\u4e2d.ini");
+#endif
     assert(mm3_display_settings_save(&expected, error, sizeof error));
     mm3_display_settings_defaults(&loaded, NULL);
     assert(mm3_display_settings_load(&loaded, error, sizeof error));
     equal_settings(&loaded, &expected);
+#ifdef _WIN32
     assert(DeleteFileW(L"display-\u00e9-\u4e2d.ini"));
+#else
+    assert(!unlink("display-\u00e9-\u4e2d.ini"));
+#endif
 
     environment("MM3_DISPLAY_CONFIG", "missing-parent/display.ini");
     assert(mm3_display_settings_load(&loaded, error, sizeof error));

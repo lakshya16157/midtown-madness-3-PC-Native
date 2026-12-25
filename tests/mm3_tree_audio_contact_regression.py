@@ -4,12 +4,13 @@ The production metadata classifier, contact wrapper, bank-success hooks and
 fallback run together. Native physics and sound-bank calls are controlled to
 isolate cooldown drops, invalid contacts and failed bank playback.
 """
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
 import mm3_tree_audio_regression as audio
+
+import cc
 
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = audio.SOURCE[:audio.SOURCE.index('int main(void){')]
@@ -127,13 +128,12 @@ int main(void){
 
 
 def main():
-    if not shutil.which('cl'):
-        raise SystemExit('Run scripts/enter-env.ps1 first.')
+    cc.require_compiler()
     with tempfile.TemporaryDirectory(prefix='mm3-tree-audio-contact-') as temporary:
         directory = Path(temporary)
         code, executable = directory / 'contact.c', directory / 'contact.exe'
         code.write_text(PREFIX + INTEGRATION)
-        subprocess.run(['cl', '/nologo', '/Od', '/MD', '/std:c11',
+        cc.run(windows_h=False, command=['cl', '/nologo', '/Od', '/MD', '/std:c11',
                         '/I' + str(ROOT / 'src'), '/I' + str(ROOT / 'tools/xboxrecomp/include'),
                         '/I' + str(ROOT / 'tools/xboxrecomp/src'), '/I' + str(ROOT / 'tools/xboxrecomp/src/kernel'),
                         '/Fo' + str(directory / 'contact.obj'), '/Fe' + str(executable), str(code)], check=True)

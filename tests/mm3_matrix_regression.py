@@ -6,12 +6,13 @@ Temporary executables and cases are deleted. No running game or saves accessed.
 import argparse
 from pathlib import Path
 import re
-import shutil
 import struct
 import subprocess
 import tempfile
 
 import mm3_x87_exp_regression as common
+
+import cc
 
 ROOT = common.ROOT
 REGS = ('EAX', 'ECX', 'EDX', 'ESP', 'EBX', 'ESI', 'EDI', 'EBP')
@@ -21,8 +22,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--benchmark', action='store_true')
     args = parser.parse_args()
-    if not shutil.which('cl'):
-        raise SystemExit('Run scripts/enter-env.ps1 first so cl.exe is available.')
+    cc.require_compiler()
     bodies = []
     for path in (ROOT / 'src/recomp/gen').glob('*.c'):
         match = re.search(r'void sub_00259982\(void\)\n\{.*?\n\}', path.read_text(), re.S)
@@ -38,7 +38,7 @@ def main():
         folder = Path(temporary)
         (folder / 'matrix_oracle.inc').write_text(oracle)
         executable = folder / 'contract.exe'
-        subprocess.run([
+        cc.run([
             'cl', '/nologo', '/w', '/O2', '/Ob1', '/std:c11',
             '/D_CRT_SECURE_NO_WARNINGS', '/DRECOMP_GENERATED_CODE',
             '/I' + str(folder), '/I' + str(ROOT / 'src/recomp/gen'),

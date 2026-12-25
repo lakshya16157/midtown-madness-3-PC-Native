@@ -46,15 +46,15 @@ static inline const MM3PerformanceProfile *mm3_performance_profile(const char *n
 {
     if (!name || !*name) name = mm3_default_profile_name();
 #ifdef _WIN32
-    static const MM3PerformanceProfile balanced = {"Balanced", "2.0", "4", "2", "16", "60", "1", "1"};
+    static const MM3PerformanceProfile balanced = {"Balanced", "2.0", "4", "2", "16", "60", "1", "1", 0};
 #else
     /* The SDL3 GPU renderer has no multisampling, and the same 2x scale costs
      * a handheld (Steam Deck) much more than the D3D11 renderer; 1.5x fits its
      * 1280x800 panel. */
-    static const MM3PerformanceProfile balanced = {"Balanced", "1.5", "4", "2", "16", "60", "1", "1"};
+    static const MM3PerformanceProfile balanced = {"Balanced", "1.5", "4", "2", "16", "60", "1", "1", 0};
 #endif
-    static const MM3PerformanceProfile quality = {"Quality", "3.0", "8", "2", "16", "120", "1", "1"};
-    static const MM3PerformanceProfile low_power = {"LowPower", "1.5", "1", "1", "16", "30", "1", "1"};
+    static const MM3PerformanceProfile quality = {"Quality", "3.0", "8", "2", "16", "120", "1", "1", 0};
+    static const MM3PerformanceProfile low_power = {"LowPower", "1.5", "1", "1", "16", "30", "1", "1", 0};
     /* Slow PCs (issue #36): the Xbox's own 480 lines, no filtering extras, and
      * the voice-processor mix instead of the interpreted sound DSP, and 3D
      * sounds panned in stereo without the HRTF filter, and no per-frame wait for

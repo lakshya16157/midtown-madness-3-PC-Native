@@ -7,12 +7,13 @@ factory is a required failing control for that contract.
 """
 from pathlib import Path
 import re
-import shutil
 import struct
 import subprocess
 import tempfile
 
 import mm3_x87_exp_regression as common
+
+import cc
 
 ROOT = common.ROOT
 ENTRY, STACK, RETURN = 0x17BB4B, 0x700000, 0x600000
@@ -189,8 +190,7 @@ def original_result(ram):
 
 
 def main():
-    if not shutil.which('cl'):
-        raise SystemExit('Run scripts/enter-env.ps1 first.')
+    cc.require_compiler()
     image = common.Image(str(ROOT / 'game_files/default.xbe'))
     assert image.d[image.raw(0x17BBB1):image.raw(0x17BBB1) + 5] == b'\x8D\x7B\x0C\x8B\xCF'
     assert image.d[image.raw(0x17BC03):image.raw(0x17BC03) + 9] == b'\x33\xC0\x5F\x5E\x5B\x5D\xC2\x10\x00'
@@ -209,7 +209,7 @@ def main():
             body = declarations + '\n' + '\n'.join(factory if va == ENTRY else found[va] for va in ENTRIES)
             (folder / 'body.inc').write_text(body)
             source, exe = folder / 'contract.c', folder / 'contract.exe'; source.write_text(HARNESS)
-            subprocess.run(['cl', '/nologo', '/O2', '/MD', '/std:c11', '/D_CRT_SECURE_NO_WARNINGS',
+            cc.run(['cl', '/nologo', '/O2', '/MD', '/std:c11', '/D_CRT_SECURE_NO_WARNINGS',
                 '/I' + str(ROOT / 'src'), '/I' + str(ROOT / 'tools/xboxrecomp/include'),
                 '/Fo:' + str(folder / 'contract.obj'), '/Fe:' + str(exe), str(source)], cwd=folder, check=True)
             executables.append(exe)

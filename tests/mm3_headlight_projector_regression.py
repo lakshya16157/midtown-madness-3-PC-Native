@@ -14,6 +14,8 @@ import subprocess
 import tempfile
 import zipfile
 
+import cc
+
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = (
@@ -179,8 +181,7 @@ int main(void)
 
 
 def main():
-    if not shutil.which("cl"):
-        raise SystemExit("Run scripts/enter-env.ps1 first so cl.exe is available.")
+    cc.require_compiler()
     native = generated()
     with zipfile.ZipFile(ROOT / "game_files/Data/Data_hd.zip") as archive:
         draw_shader = archive.read("Light/LightDraw.psh").decode("ascii")
@@ -198,7 +199,7 @@ def main():
         (folder / "constants.inc").write_text(constants(native))
         source, executable = folder / "contract.c", folder / "contract.exe"
         source.write_text(SOURCE)
-        subprocess.run(["cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11",
+        cc.run(["cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11",
                         "/D_CRT_SECURE_NO_WARNINGS", "/I" + str(folder),
                         "/I" + str(ROOT / "tools/xboxrecomp/include"),
                         "/Fo:" + str(folder / "contract.obj"), "/Fe:" + str(executable), str(source)],

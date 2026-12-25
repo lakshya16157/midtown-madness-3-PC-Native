@@ -98,7 +98,6 @@ static int tree_enabled(void)
  * address outside it (reserved, foreign or corrupt pointers). */
 static int tree_read(uint32_t address, void *out, size_t size)
 {
-#ifdef _WIN32
     static ptrdiff_t region_offset;
     static uintptr_t region_lo, region_hi;
     uintptr_t host;
@@ -129,7 +128,6 @@ static int tree_read(uint32_t address, void *out, size_t size)
         memcpy(out, (const void *)host, size);
         return 1;
     }
-#endif
     return xbox_GuestRead(address, out, size);
 }
 

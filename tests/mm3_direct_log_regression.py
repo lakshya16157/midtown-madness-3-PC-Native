@@ -1,11 +1,11 @@
 """Launches without play.ps1 (Steam shortcuts) get a log; captured launches are unchanged."""
 from pathlib import Path
-import _winapi
-import msvcrt
 import os
 import shutil
 import subprocess
 import tempfile
+
+import cc
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -44,6 +44,8 @@ def run(exe, cwd, stderr, **env):
 def run_without_stderr(exe, cwd):
     """Start the way Steam starts a Windows program: no stderr handle at all, so the C runtime
     gives stderr no file descriptor. stdout goes to a file the test reads."""
+    import _winapi      # Windows only, like this whole test
+    import msvcrt
     out_path = cwd / "stdout.txt"
     environment = {k: v for k, v in os.environ.items()
                    if k not in ("RECOMP_D3D_PROFILE", "RECOMP_HITCH_TRACE", "RECOMP_FRAME_CSV", "MM3_DIRECT_LOG")}
@@ -68,6 +70,7 @@ def logs(folder):
 
 
 def main():
+    cc.skip_unless_windows("a Windows program without a console")
     if not shutil.which("cl"):
         raise SystemExit("Run scripts/enter-env.ps1 first so cl.exe is available.")
     with tempfile.TemporaryDirectory(prefix="mm3-direct-log-") as temporary:

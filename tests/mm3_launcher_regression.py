@@ -10,8 +10,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mm3_update_regression import serve   # a local stand-in for GitHub's releases
 
+import cc
+
 
 def main():
+    cc.skip_unless_windows("the Win32 launcher window")
     if not shutil.which("cl"):
         raise SystemExit("Run scripts/enter-env.ps1 first so cl.exe is available.")
     server = serve()

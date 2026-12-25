@@ -33,6 +33,8 @@ import mm3_gen_gpr_locals as gpr  # noqa: E402
 import mm3_gen_gpr_locals as gpr  # noqa: E402
 import mm3_gen_x87_locals as x87  # noqa: E402
 
+import cc
+
 FUNCTION = re.compile(r"(?ms)^void (\w+)\(void\)\n\{\n(.*?)^\}\n")
 HOT = ["sub_002598CD", "sub_00259982", "sub_00013068", "sub_0022FE8C", "sub_00312BE5", "sub_001681FB",
        "sub_00167DA5", "sub_00036FD9", "sub_001C7B15", "sub_001C7744", "sub_00239A95", "sub_00069807",
@@ -44,6 +46,11 @@ HARNESS = r"""
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
+#include <intrin.h>
+#ifndef _WIN32
+#include <setjmp.h>
+#include <signal.h>
+#endif
 #include "recomp_types.h"
 ptrdiff_t g_xbox_mem_offset;
 uint32_t g_xbox_code_lo, g_xbox_code_hi;
@@ -171,6 +178,23 @@ typedef struct {
     int done, stubs, overflow; DWORD code;
 } Result;
 static DWORD s_code;
+/* Runs the statement; the code of the fault that ended it, or 0. */
+#ifdef _WIN32
+#define GUARDED(call, code) \
+    do { __try { call; } __except ((code) = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) { } } while (0)
+#else
+static sigjmp_buf s_jump;
+static void on_signal(int number)
+{
+    siglongjmp(s_jump, number);
+}
+static DWORD signal_code(int number)
+{
+    return number == SIGFPE ? 0xC0000094u : number == SIGILL ? 0xC000001Du : EXCEPTION_ACCESS_VIOLATION;
+}
+#define GUARDED(call, code) \
+    do { int number_ = sigsetjmp(s_jump, 1); if (!number_) { call; } else (code) = signal_code(number_); } while (0)
+#endif
 static RECOMP_TLS int s_stub_calls;
 static void stub_effect(uint32_t which)
 {
@@ -211,10 +235,7 @@ static int run_one(fn_t fn, uint32_t seed, Result *out)
     setup(seed);
     s_code = 0;
     s_overflow = 0;
-    __try {
-        fn();
-    } __except (s_code = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
-    }
+    GUARDED(fn(), s_code);
     out->code = s_code;
     out->r[0] = g_eax; out->r[1] = g_ecx; out->r[2] = g_edx; out->r[3] = g_esp; out->r[4] = g_ebx;
     out->r[5] = g_esi; out->r[6] = g_edi; out->r[7] = g_ebp; out->r[8] = g_seh_ebp; out->r[9] = g_eflags;
@@ -308,7 +329,7 @@ static unsigned long long bench(fn_t fn, uint32_t seed, int iters)
         for (i = 0; i < touched_count; ++i) fill(touched[i]);
         setup(seed);
         t0 = __rdtsc();
-        __try { fn(); } __except (EXCEPTION_EXECUTE_HANDLER) { }
+        GUARDED(fn(), s_code);
         t1 = __rdtsc();
         if (t1 - t0 < best) best = t1 - t0;
     }
@@ -350,6 +371,11 @@ int main(int argc, char **argv)
     base = (unsigned char *)VirtualAlloc(NULL, 0x100000000ull, MEM_RESERVE, PAGE_NOACCESS);
     if (!base) { puts("FAIL no 4 GiB reservation"); return 2; }
     g_xbox_mem_offset = (ptrdiff_t)base;
+#ifndef _WIN32
+    /* Before on_fault: what that declines goes on to the handler it replaced. */
+    signal(SIGSEGV, on_signal); signal(SIGBUS, on_signal);
+    signal(SIGFPE, on_signal); signal(SIGILL, on_signal);
+#endif
     AddVectoredExceptionHandler(1, on_fault);
     seed = mix(f * 7919u + c + 1 + s_profile * 0x10001u);
     QueryPerformanceFrequency(&frequency);
@@ -551,14 +577,13 @@ def main():
     parser.add_argument("--bench", type=int, default=0,
                         help="also time both versions: the fastest of N runs per identical case")
     args = parser.parse_args()
-    if not shutil.which("cl"):
-        raise SystemExit("Run scripts/enter-env.ps1 first.")
+    cc.require_compiler()
     if args.bench:
         os.environ["GPR_BENCH"] = str(args.bench)
     if args.objects:
         folder = Path(args.objects)
         (folder / "harness.c").write_text(HARNESS)
-        subprocess.run(["cl", "/nologo", "/O2", "/MD", "/w", "/std:c11", "/I" + str(folder),
+        cc.run(["cl", "/nologo", "/O2", "/MD", "/w", "/std:c11", "/I" + str(folder),
                         "/I" + str(ROOT / "src/recomp/gen"), "harness.c", "mmx.obj", "functions.obj",
                         "/Fe:harness.exe"], check=True, cwd=folder, stdout=subprocess.DEVNULL)
         if not drive(folder / "harness.exe", folder, args.cases, args.jobs, args.report):
@@ -613,10 +638,10 @@ def main():
                                       "__declspec(thread) M g_mm0, g_mm1, g_mm2, g_mm3, g_mm4, g_mm5, g_mm6, g_mm7;\n")
         include = ["/I" + str(folder), "/I" + str(ROOT / "src/recomp/gen")]
         optimise = os.environ.get("X87_CFLAGS", "/O2 /Ob1").split()
-        subprocess.run(["cl", "/nologo", *optimise, "/MD", "/w", "/std:c11", "/bigobj", *include,
+        cc.run(["cl", "/nologo", *optimise, "/MD", "/w", "/std:c11", "/bigobj", *include,
                         "/DRECOMP_GENERATED_CODE", "/DMM3_GEN_REGISTER_CACHE=1", "/c", "functions.c"],
                        check=True, cwd=folder, stdout=subprocess.DEVNULL)
-        subprocess.run(["cl", "/nologo", "/O2", "/MD", "/w", "/std:c11", *include, "harness.c", "mmx.c",
+        cc.run(["cl", "/nologo", "/O2", "/MD", "/w", "/std:c11", *include, "harness.c", "mmx.c",
                         "functions.obj", "/Fe:harness.exe"], check=True, cwd=folder, stdout=subprocess.DEVNULL)
         passed = drive(folder / "harness.exe", folder, args.cases, args.jobs, args.report)
     print(f"({len(chosen)} of {len(names)} eligible functions compiled)")

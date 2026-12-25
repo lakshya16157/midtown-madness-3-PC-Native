@@ -7,9 +7,10 @@ TRANSFORM_CONSTANT range checks, then compares both paths on random runs.
 """
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
+
+import cc
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "tools/xboxrecomp/src/kernel/nv2a_pb_exec.c"
@@ -128,8 +129,7 @@ def range_block(source, condition):
 
 
 def main():
-    if not shutil.which("cl"):
-        raise SystemExit("Run scripts/enter-env.ps1 first so cl.exe is available.")
+    cc.require_compiler()
     source = SOURCE.read_text()
     cases = "\n".join(case_block(source, label) for label in (
         "case NV097_INLINE_ARRAY:", "case NV097_ARRAY_ELEMENT16:", "case 0x1808:"))
@@ -142,7 +142,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="mm3-pb-run-") as folder:
         folder = Path(folder)
         (folder / "run.c").write_text(program)
-        subprocess.run(["cl", "/nologo", "/W4", "/WX", "/O2", "/std:c11", "run.c", "/Fe:run.exe"],
+        cc.run(["cl", "/nologo", "/W4", "/WX", "/O2", "/std:c11", "run.c", "/Fe:run.exe"],
                        check=True, cwd=folder, stdout=subprocess.DEVNULL)
         subprocess.run([str(folder / "run.exe")], check=True)
 

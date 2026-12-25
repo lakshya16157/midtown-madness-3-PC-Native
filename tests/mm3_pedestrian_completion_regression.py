@@ -8,6 +8,8 @@ from pathlib import Path
 
 import mm3_x87_exp_regression as common
 
+import cc
+
 ROOT = common.ROOT
 ENTRY, INSTANCE, STACK, RETURN = 0x1466D9, 0x20000, 0x700000, 0x600000
 REGISTERS = ((common.x86.UC_X86_REG_EBX, 0x12345678),
@@ -86,8 +88,7 @@ int main(int argc,char**argv) {
 
 
 def main():
-    if not shutil.which('cl'):
-        raise SystemExit('Run scripts/enter-env.ps1 first.')
+    cc.require_compiler()
     machine = original_machine()
     cases = [(state, cursor) for state in (*range(12), 0xFFFFFFFF)
              for cursor in (0, INSTANCE + 0x18, INSTANCE + 0x30, 0x12345678)]
@@ -101,7 +102,7 @@ def main():
         for old in (False, True):
             path, exe = folder / ('old.c' if old else 'fixed.c'), folder / ('old.exe' if old else 'fixed.exe')
             path.write_text(source(old))
-            subprocess.run(['cl', '/nologo', '/O2', '/W3', '/wd4102', '/std:c11',
+            cc.run(['cl', '/nologo', '/O2', '/W3', '/wd4102', '/std:c11',
                             '/I' + str(folder), '/I' + str(ROOT / 'tools/xboxrecomp/include'),
                             '/Fo' + str(folder / ('old.obj' if old else 'fixed.obj')),
                             '/Fe' + str(exe), str(path)], cwd=folder, check=True,

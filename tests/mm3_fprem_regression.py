@@ -6,14 +6,17 @@ No running game, profile or save is read or modified.
 """
 import ctypes
 import math
+import mmap
+import os
 import re
-import shutil
 import struct
 import subprocess
 import tempfile
 from pathlib import Path
 
 import mm3_x87_exp_regression as common
+
+import cc
 
 ROOT = common.ROOT
 ENTRY, RETURN, STACK, DATA, INIT = 0x253748, 0x600000, 0x700000, 0x610000, 0x620000
@@ -94,12 +97,14 @@ class HardwareRemainder:
         offset = section[1] + ENTRY - section[0]
         body = image.d[offset:offset + 13]  # Through FSTP ST(1), before RET.
         assert body.hex() == 'd9c9d9f89bdfe09b9e7af7ddd9'
-        self.kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-        self.kernel.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t,
-                                            ctypes.c_uint32, ctypes.c_uint32]
-        self.kernel.VirtualAlloc.restype = ctypes.c_void_p
-        self.kernel.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t,
-                                           ctypes.c_uint32]
+        self.kernel = None
+        if os.name == 'nt':
+            self.kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+            self.kernel.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t,
+                                                ctypes.c_uint32, ctypes.c_uint32]
+            self.kernel.VirtualAlloc.restype = ctypes.c_void_p
+            self.kernel.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t,
+                                               ctypes.c_uint32]
         self.blocks, self.functions = [], []
         for top in range(8):
             code = b'\x48\x81\xec\x18\x02\x00\x00'  # Aligned FXSAVE area.
@@ -110,10 +115,16 @@ class HardwareRemainder:
             code += b'\x89\x42\x38\xdd\x7a\x3c'  # EAX, final FNSTSW.
             code += b''.join(b'\xdd\x5a' + bytes([8 * i]) for i in range(7))
             code += b'\x48\x0f\xae\x0c\x24\x48\x81\xc4\x18\x02\x00\x00\xc3'
-            block = self.kernel.VirtualAlloc(None, len(code), 0x3000, 0x40)
-            if not block:
-                raise ctypes.WinError(ctypes.get_last_error())
-            self.blocks.append(block)
+            if self.kernel:
+                block = self.kernel.VirtualAlloc(None, len(code), 0x3000, 0x40)
+                if not block:
+                    raise ctypes.WinError(ctypes.get_last_error())
+                self.blocks.append(block)
+            else:
+                code = b'\x48\x89\xf9\x48\x89\xf2' + code  # SysV arguments: mov rcx, rdi; mov rdx, rsi.
+                page = mmap.mmap(-1, mmap.PAGESIZE, prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC)
+                self.blocks.append(page)
+                block = ctypes.addressof(ctypes.c_char.from_buffer(page))
             ctypes.memmove(block, code, len(code))
             self.functions.append(ctypes.CFUNCTYPE(None, ctypes.c_void_p,
                                                    ctypes.c_void_p)(block))
@@ -127,8 +138,9 @@ class HardwareRemainder:
         return eax, STACK + 4, (status >> 11) & 7, struct.unpack('<7d', output.raw[:56])
 
     def close(self):
-        for block in self.blocks:
-            self.kernel.VirtualFree(block, 0, 0x8000)
+        if self.kernel:
+            for block in self.blocks:
+                self.kernel.VirtualFree(block, 0, 0x8000)
 
 
 def original_result(machine, dividend, divisor, top):
@@ -156,8 +168,7 @@ def original_result(machine, dividend, divisor, top):
 
 
 def main():
-    if not shutil.which('cl'):
-        raise SystemExit('Run scripts/enter-env.ps1 first.')
+    cc.require_compiler()
     # Includes every quotient low-bit combination, both signs, signed zeros,
     # subnormal inputs, a huge exponent gap requiring multiple retail FPREMs,
     # and the exact finite values present in the captured taxi-pickup hang.
@@ -179,7 +190,7 @@ def main():
             name = 'old' if old else 'fixed'
             source, executable = directory / (name + '.c'), directory / (name + '.exe')
             source.write_text(native_source(old))
-            subprocess.run(['cl', '/nologo', '/O2', '/MD', '/std:c11',
+            cc.run(['cl', '/nologo', '/O2', '/MD', '/std:c11',
                             '/I' + str(ROOT / 'src'),
                             '/I' + str(ROOT / 'tools/xboxrecomp/include'),
                             '/Fo' + str(directory / (name + '.obj')),
@@ -194,7 +205,7 @@ def main():
         for case, line in zip(cases, rows):
             values = line.split()
             remainder = float.fromhex(values[0])
-            eax, esp, top, cc = int(values[1], 16), *map(int, values[2:5])
+            eax, esp, top, codes = int(values[1], 16), *map(int, values[2:5])
             expected_eax, expected_esp, expected_top, expected_values = hardware.result(*case[:3])
             # Sticky exception bits are not represented in the title's
             # double-backed x87 model; compare its TOP and C0/C1/C2/C3 bits.
@@ -207,7 +218,7 @@ def main():
                 assert unicorn_result[3] == expected_values, case
             assert struct.pack('<d', remainder) == struct.pack('<d', expected_values[0]), (case, line, expected_values)
             assert (eax, esp, top) == (expected_eax, expected_esp, expected_top), (case, line, hex(expected_eax))
-            assert cc & 0x0400 == 0 and int(values[5]) != 2, (case, line)
+            assert codes & 0x0400 == 0 and int(values[5]) != 2, (case, line)
             assert tuple(map(float.fromhex, values[6:])) == expected_values[1:], case
         negative = directory / 'unordered.bin'
         negative.write_bytes(struct.pack('<ddIi', capture_dividend, .5, 5, 2))

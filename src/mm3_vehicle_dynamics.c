@@ -2,10 +2,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#endif
+#include <windows.h>            /* off Windows: src/compat/posix/windows.h */
 #include "recomp_types.h"
 #include "mm3_exhaust.h"
 
@@ -121,22 +119,17 @@ static float draft_accel(void)
 
 static double now_seconds(void)
 {
-#ifdef _WIN32
     static LARGE_INTEGER frequency;
     LARGE_INTEGER counter;
     if (!frequency.QuadPart) QueryPerformanceFrequency(&frequency);
     QueryPerformanceCounter(&counter);
     return (double)counter.QuadPart / (double)frequency.QuadPart;
-#else
-    return 0.0;
-#endif
 }
 
 /* Car objects live in committed guest heap; the last good range is
  * remembered (game thread only). */
 static int mapped(uint32_t va, uint32_t size)
 {
-#ifdef _WIN32
     static uintptr_t good_lo, good_hi;
     static ptrdiff_t good_offset;
     MEMORY_BASIC_INFORMATION info;
@@ -150,9 +143,6 @@ static int mapped(uint32_t va, uint32_t size)
     good_hi = good_lo + info.RegionSize;
     good_offset = g_xbox_mem_offset;
     return p + size <= good_hi;
-#else
-    return va >= 0x10000u && va + size <= 0x400000u;
-#endif
 }
 
 static Car *car_slot(uint32_t car, double now)

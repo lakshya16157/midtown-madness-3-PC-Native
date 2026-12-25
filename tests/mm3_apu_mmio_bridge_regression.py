@@ -1,21 +1,21 @@
 """Exercise the native bridge and production Windows exception decoder."""
 import json
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+
+import cc
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
-    if not shutil.which("cl"):
-        raise SystemExit("Run scripts/enter-env.ps1 first.")
+    cc.require_compiler()
     results = []
     with tempfile.TemporaryDirectory(prefix="mm3-apu-bridge-") as temporary:
         directory = Path(temporary)
         executable = directory / "bridge.exe"
-        subprocess.run(["cl", "/nologo", "/O2", "/Ob1", "/MD", "/std:c11",
+        cc.run(["cl", "/nologo", "/O2", "/Ob1", "/MD", "/std:c11",
                         "/I" + str(ROOT / "src"),
                         "/I" + str(ROOT / "tools/xboxrecomp/src/apu"),
                         "/I" + str(ROOT / "tools/xboxrecomp/src"),

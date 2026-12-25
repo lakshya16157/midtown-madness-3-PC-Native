@@ -62,6 +62,11 @@ static State snapshot(void)
     state.top = g_fp_top; state.cmp = g_fp_cmp; state.df = g_df;
     state.cc = g_fp_cc; state.cw = g_fp_control_word;
     state.mxcsr = _mm_getcsr();
+#ifndef _MSC_VER
+    /* The host's sticky exception flags follow the compiler's own choice and
+     * order of instructions; no guest state is made from them. */
+    state.mxcsr &= ~0x3fu;
+#endif
     return state;
 }
 static void restore(State state)

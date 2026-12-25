@@ -12,6 +12,8 @@ import subprocess
 import sys
 import tempfile
 
+import cc
+
 ROOT = Path(__file__).resolve().parents[1]
 SEAMS = ("sub_0011CA25", "sub_0011D1E8", "sub_0011D808", "sub_0011CAE8", "sub_0011DCBF")
 PRODUCER = "sub_00116535"
@@ -66,8 +68,7 @@ def constants(source):
 
 
 def main():
-    if not shutil.which("cl") or not shutil.which("cmake"):
-        raise SystemExit("Run scripts/enter-env.ps1 first so cl.exe and CMake are available.")
+    cc.require_compiler()
     cmake = (ROOT / "CMakeLists.txt").read_text()
     # The marker owner also has race-guidance seams; both owner groups can
     # register it before CMake removes duplicates.
@@ -229,7 +230,7 @@ def main():
                    "/I" + str(ROOT / "tools/xboxrecomp/src/video"),
                    str(ROOT / "tests/mm3_map_zoom_contract.c"),
                    "/Fo:" + str(folder / "contract.obj"), "/Fe:" + str(executable)]
-        subprocess.run(command, check=True, cwd=folder)
+        cc.run(command, check=True, cwd=folder)
         subprocess.run([str(executable)], check=True, cwd=folder)
         if "--check-mutants" in sys.argv:
             mutants = {
@@ -286,7 +287,7 @@ def main():
             for label, mutant in mutants.items():
                 assert mutant != production, label
                 (folder / "production_map_zoom.c").write_text(mutant)
-                subprocess.run(command, check=True, cwd=folder, capture_output=True)
+                cc.run(command, check=True, cwd=folder, capture_output=True)
                 result = subprocess.run([str(executable)], cwd=folder, capture_output=True, text=True)
                 assert result.returncode, "Regression failed to reject " + label
                 print("PASS negative control:", label)
@@ -299,7 +300,7 @@ def main():
                                                  ("missing native city UV seam", city_uv, "")):
                 assert body.count(replacement) == 1
                 (folder / "native_map_zoom.inc").write_text(declarations + "\n" + body.replace(replacement, original) + constants(body))
-                subprocess.run(command, check=True, cwd=folder, capture_output=True)
+                cc.run(command, check=True, cwd=folder, capture_output=True)
                 result = subprocess.run([str(executable)], cwd=folder, capture_output=True, text=True)
                 assert result.returncode, "Regression failed to reject " + label
                 print("PASS negative control:", label)

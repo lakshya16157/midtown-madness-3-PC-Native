@@ -6,13 +6,14 @@ backend are isolated leaves; assertions observe the actual collider arrays and
 native manager handoff. No game process, graphics device or save is required.
 """
 import re
-import shutil
 import struct
 import subprocess
 import tempfile
 from pathlib import Path
 
 import mm3_tree_contact_regression as contact
+
+import cc
 
 ROOT = contact.ROOT
 ENTRIES = (0x216ACA, 0x216398, 0x1AFB4, 0x1F196C, 0x2163BD,
@@ -207,8 +208,7 @@ file(WRITE "{output.as_posix()}" "${{content}}")
 
 
 def main():
-    if not shutil.which('cl'):
-        raise SystemExit('Run scripts/enter-env.ps1 first.')
+    cc.require_compiler()
     image = contact.common.common.Image(str(ROOT / 'game_files/default.xbe'))
     with tempfile.TemporaryDirectory(prefix='mm3-tree-body-') as temporary:
         directory = Path(temporary)
@@ -216,7 +216,7 @@ def main():
         executable = directory / 'body.exe'
         seams = check_geometry_seams(directory)
         code.write_text(source())
-        subprocess.run(['cl', '/nologo', '/Od', '/MD', '/std:c11', '/D_CRT_SECURE_NO_WARNINGS',
+        cc.run(['cl', '/nologo', '/Od', '/MD', '/std:c11', '/D_CRT_SECURE_NO_WARNINGS',
                         '/I' + str(ROOT / 'src'), '/I' + str(ROOT / 'tools/xboxrecomp/include'),
                         '/Fo' + str(directory / 'body.obj'), '/Fe' + str(executable), str(code)], check=True, cwd=directory)
         fixture = directory / 'fixture.bin'

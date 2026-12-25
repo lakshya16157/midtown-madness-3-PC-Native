@@ -6,13 +6,14 @@ final zero-velocity request; they do not replace the callback's control flow.
 The old pointer-as-count result is retained as a negative control.
 """
 import re
-import shutil
 import struct
 import subprocess
 import tempfile
 from pathlib import Path
 
 import mm3_x87_exp_regression as common
+
+import cc
 
 ROOT = common.ROOT
 ENTRY, RETURN, STACK = 0x136ACA, 0x600000, 0x700000
@@ -153,14 +154,13 @@ def original(image, memory, old):
 
 
 def main():
-    if not shutil.which('cl'):
-        raise SystemExit('Run scripts/enter-env.ps1 first.')
+    cc.require_compiler()
     image = common.Image(str(ROOT / 'game_files/default.xbe'))
     with tempfile.TemporaryDirectory(prefix='pedestrian-walk-', dir=ROOT / 'conformance_tmp') as path:
         directory = Path(path)
         source, executable = directory / 'callback.c', directory / 'callback.exe'
         source.write_text(native_source())
-        subprocess.run(['cl', '/nologo', '/O2', '/MD', '/std:c11',
+        cc.run(['cl', '/nologo', '/O2', '/MD', '/std:c11',
                         '/I' + str(ROOT / 'src'), '/I' + str(ROOT / 'tools/xboxrecomp/include'),
                         '/Fo' + str(directory / 'callback.obj'), '/Fe' + str(executable), str(source)],
                        check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

@@ -40,6 +40,17 @@ static inline unsigned GetEnvironmentVariableA(const char *name, char *buf, unsi
     return (unsigned)n;
 }
 
+/* "NAME=value" sets the variable and "NAME=" removes it, as the MSVC runtime does. */
+static inline int _putenv(const char *assignment)
+{
+    const char *equals = strchr(assignment, '=');
+    char name[256];
+    if (!equals || equals == assignment || (size_t)(equals - assignment) >= sizeof name) return -1;
+    memcpy(name, assignment, (size_t)(equals - assignment));
+    name[equals - assignment] = 0;
+    return equals[1] ? setenv(name, equals + 1, 1) : unsetenv(name);
+}
+
 /* CPU time of the calling thread in nanoseconds; callers only take differences. */
 static inline int QueryThreadCycleTime(void *thread, uint64_t *cycles)
 {

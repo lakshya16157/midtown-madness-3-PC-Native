@@ -1,16 +1,16 @@
 """Verify real renderer profiler control flow without a game process or GPU."""
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
+
+import cc
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
-    if not shutil.which("cl"):
-        raise SystemExit("Run scripts/enter-env.ps1 first so cl.exe is available.")
+    cc.require_compiler()
     source = (ROOT / "tools/xboxrecomp/src/video/nv2a_d3d11.c").read_text()
     bodies = []
     for name in ("nv2a_d3d_prof_enabled", "prof_report"):
@@ -22,7 +22,7 @@ def main():
         folder = Path(folder)
         (folder / "production_profile.inc").write_text("\n\n".join(bodies))
         executable = folder / "contract.exe"
-        subprocess.run(["cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11",
+        cc.run(windows_h=False, command=["cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11",
                         "/D_CRT_SECURE_NO_WARNINGS", "/I" + str(folder),
                         str(ROOT / "tests/mm3_renderer_profile_contract.c"),
                         "/Fo:" + str(folder / "contract.obj"), "/Fe:" + str(executable)],

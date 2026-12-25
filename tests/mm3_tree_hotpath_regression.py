@@ -6,9 +6,10 @@ with real ReadProcessMemory calls, including reserved, uncommitted guest memory.
 """
 import argparse
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
+
+import cc
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = r'''
@@ -115,8 +116,7 @@ def main():
     parser.add_argument("--benchmark", action="store_true")
     parser.add_argument("--baseline", type=Path)
     args = parser.parse_args()
-    if not shutil.which("cl"):
-        raise SystemExit("Run scripts/enter-env.ps1 first.")
+    cc.require_compiler()
     production = args.baseline or ROOT / "src/mm3_tree_diagnostics.c"
     with tempfile.TemporaryDirectory(prefix="mm3-tree-hotpath-") as temporary:
         folder = Path(temporary)
@@ -124,7 +124,7 @@ def main():
         (folder / "under_test.c").write_text(production.read_text())
         source, executable = folder / "contract.c", folder / "contract.exe"
         source.write_text(SOURCE)
-        subprocess.run(["cl", "/nologo", "/O2", "/W4", "/WX", "/std:c11",
+        cc.run(["cl", "/nologo", "/O2", "/W4", "/WX", "/std:c11",
                         "/D_CRT_SECURE_NO_WARNINGS", "/I" + str(ROOT / "src"),
                         "/I" + str(ROOT / "tools/xboxrecomp/include"),
                         "/I" + str(ROOT / "tools/xboxrecomp/src"),

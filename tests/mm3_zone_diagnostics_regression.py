@@ -1,9 +1,10 @@
 """Exercise the mission zone observer and its exact generated-source seam."""
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
+
+import cc
 
 ROOT = Path(__file__).resolve().parents[1]
 CALL = '    mm3_zone_status(ebx, ebp + -132);\n'
@@ -47,14 +48,13 @@ file(WRITE "${{OUTPUT}}" "${{source}}")
 
 
 def main():
-    if not shutil.which('cl') or not shutil.which('cmake'):
-        raise SystemExit('Run scripts/enter-env.ps1 first so cl.exe and cmake are available.')
+    cc.require_compiler()
     with tempfile.TemporaryDirectory(prefix='mm3-zone-diagnostics-') as temporary:
         folder = Path(temporary)
         seam(folder)
         executable = folder / 'contract.exe'
         for optimization in ('/Od', '/O2'):
-            subprocess.run(['cl', '/nologo', '/W4', '/WX', optimization, '/std:c11', '/D_CRT_SECURE_NO_WARNINGS',
+            cc.run(['cl', '/nologo', '/W4', '/WX', optimization, '/std:c11', '/D_CRT_SECURE_NO_WARNINGS',
                             '/I' + str(ROOT / 'src'), '/I' + str(ROOT / 'tools/xboxrecomp/include'),
                             str(ROOT / 'tests/mm3_zone_diagnostics_contract.c'),
                             '/Fo:' + str(folder / 'contract.obj'), '/Fe:' + str(executable)],

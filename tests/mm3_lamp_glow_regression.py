@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import tempfile
 
+import cc
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location(
     "native_projector", ROOT / "tests/mm3_headlight_projector_regression.py")
@@ -59,6 +61,9 @@ void sub_001A7C9A(void)
 #pragma warning(push)
 #pragma warning(disable:4101 4102 4127 4189)
 void sub_001A831B_original(void);
+#ifndef _WIN32
+#define _putenv_s(name, value) setenv(name, value, 1)
+#endif
 #include "native.inc"
 #pragma warning(pop)
 #include "constants.inc"
@@ -256,7 +261,7 @@ int main(void)
 def build(folder: Path, name: str, source: str) -> Path:
     (folder / (name + ".c")).write_text(source)
     exe = folder / (name + ".exe")
-    subprocess.run(["cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11", "/fp:precise",
+    cc.run(windows_h=False, command=["cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11", "/fp:precise",
                     "/I" + str(folder), "/I" + str(ROOT / "src"),
                     "/I" + str(ROOT / "tools/xboxrecomp/include"),
                     "/Fo:" + str(folder / (name + ".obj")), "/Fe:" + str(exe),
@@ -294,8 +299,7 @@ def check_capacity_seam(folder: Path):
 
 
 def main():
-    if not shutil.which("cl"):
-        raise SystemExit("Run scripts/enter-env.ps1 first so cl.exe is available.")
+    cc.require_compiler()
     native = generated("sub_001A831B").replace("void sub_001A831B(void)",
                                                 "void sub_001A831B_original(void)", 1)
     calls = set(re.findall(r"RECOMP_ABI_CALL\(0x[0-9A-Fa-f]+u, (sub_[0-9A-Fa-f]+)\)", native))

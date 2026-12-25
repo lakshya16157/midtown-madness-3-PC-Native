@@ -98,13 +98,12 @@ def replay(directory):
 
 
 def main():
-    if not shutil.which("cl"):
-        raise SystemExit("Run scripts/enter-env.ps1 first.")
+    cc.require_compiler()
     with tempfile.TemporaryDirectory(prefix="mm3-heap-neighbour-") as temporary:
         folder = Path(temporary)
         shutil.copyfile(ROOT / "src/mm3_recomp_types.h", folder / "recomp_types.h")
         executable = folder / "contract.exe"
-        subprocess.run(["cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11", "/D_CRT_SECURE_NO_WARNINGS",
+        cc.run(["cl", "/nologo", "/W4", "/WX", "/Od", "/std:c11", "/D_CRT_SECURE_NO_WARNINGS",
                         "/I" + str(folder), "/I" + str(ROOT / "tools/xboxrecomp/include"),
                         str(ROOT / "tests/mm3_heap_neighbour_contract.c"), str(ROOT / "src/mm3_heap_guard.c"),
                         "/Fo:" + str(folder) + "\\", "/Fe:" + str(executable)],

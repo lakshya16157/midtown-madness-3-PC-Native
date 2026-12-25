@@ -17,6 +17,8 @@ import subprocess
 import sys
 import tempfile
 
+import cc
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location(
     "car_sources", ROOT / "tests/mm3_car_lighting_regression.py")
@@ -113,7 +115,8 @@ def audit_ancestors():
 
         visit(model.root, ())
         models += 1
-    assert models >= 264 and lamps >= 3405 and deepest <= 5, (models, lamps, deepest)
+    # The US disc alone; downloadable cars add to it.
+    assert models >= 224 and lamps >= 2942 and deepest <= 5, (models, lamps, deepest)
     print(f"PASS: {models} installed models, {lamps} lamps; only root/transform ancestors, "
           f"at most {deepest} nested transforms")
 
@@ -496,8 +499,7 @@ def main():
     cmake = ROOT / "tools/venv/Lib/site-packages/cmake/data/bin/cmake.exe"
     if not cmake.is_file():
         cmake = shutil.which("cmake")
-    if not shutil.which("cl") or not cmake:
-        raise SystemExit("Run scripts/enter-env.ps1 first so cl.exe and CMake are available.")
+    cc.require_compiler()
     audit_ancestors()
     native = generated()
     with tempfile.TemporaryDirectory(prefix="mm3-car-light-visibility-") as temporary:
@@ -552,7 +554,7 @@ def main():
             checks = checks.replace("    return 0;\n}", "    assert(argc==2);benchmark(argv[1]);\n    return 0;\n}")
         (folder / "contract.c").write_text(source + fixture + checks)
         exe = folder / "contract.exe"
-        subprocess.run(["cl", "/nologo", "/W4", "/WX", "/O2" if args.benchmark else "/Od", "/std:c11",
+        cc.run(["cl", "/nologo", "/W4", "/WX", "/O2" if args.benchmark else "/Od", "/std:c11",
                         "/I" + str(folder), "/I" + str(ROOT / "src"),
                         "/I" + str(ROOT / "tools/xboxrecomp/include"),
                         "/Fo:" + str(folder / "contract.obj"), "/Fe:" + str(exe),

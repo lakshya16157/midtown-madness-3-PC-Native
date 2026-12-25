@@ -9,9 +9,10 @@ scripts/enter-env.ps1.
 """
 from pathlib import Path
 import os
-import shutil
 import subprocess
 import tempfile
+
+import cc
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -68,7 +69,11 @@ int main(int argc, char **argv)
         double one = median_delay(10000, 0), five = median_delay(50000, 1), tiny;
         int ran = 0;
         double start;
+#ifdef _WIN32
         assert(s_kdelay_timer_state == 1);
+#else
+        assert(kdelay_precise_enabled());   /* nanosleep needs no timer */
+#endif
         printf("1 ms delay: median %.2f ms; 5 ms delay: median %.2f ms\n", one, five);
         assert(one >= 0.9 && one < 5.0);
         assert(five >= 4.9 && five < 9.0);
@@ -85,7 +90,11 @@ int main(int argc, char **argv)
         /* Counters (RECOMP_D3D_PROFILE is set by the harness). */
         assert(s_kdelay_calls == 31 * 4 + 1);
         assert(s_kdelay_short == 31 * 3 && s_kdelay_long == 1 && s_kdelay_mid == 31);
+#ifdef _WIN32
         assert(s_kdelay_precise == s_kdelay_calls);
+#else
+        assert(s_kdelay_precise == 31 * 2); /* alertable delays go through SleepEx */
+#endif
         assert(s_kdelay_slept > s_kdelay_requested / 2);
     }
     puts("PASS guest delays: 1 ms waits about 1 ms on the per-thread high-resolution timer, 1 ms minimum, "
@@ -96,13 +105,12 @@ int main(int argc, char **argv)
 
 
 def main():
-    if not shutil.which("cl"):
-        raise SystemExit("Run scripts/enter-env.ps1 first so cl.exe is available.")
+    cc.require_compiler()
     with tempfile.TemporaryDirectory(prefix="mm3-kernel-delay-") as temporary:
         folder = Path(temporary)
         (folder / "delay.c").write_text(SOURCE)
         exe = folder / "delay.exe"
-        subprocess.run(["cl", "/nologo", "/W4", "/WX", "/O2", "/std:c11",
+        cc.run(["cl", "/nologo", "/W4", "/WX", "/O2", "/std:c11",
                         "/I" + str(ROOT / "tools/xboxrecomp/src/kernel"),
                         "/Fo:" + str(folder / "delay.obj"), "/Fe:" + str(exe),
                         str(folder / "delay.c")], check=True, cwd=folder, stdout=subprocess.DEVNULL)

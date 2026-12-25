@@ -4,14 +4,16 @@ Only lock/payload helpers and the MMIO device are controlled. All guest loops,
 branches, recursion, voice selection and FIFO reads execute from actual native
 bytes or transformed generated C. The device can change voice counts mid-loop.
 """
+import os
 from pathlib import Path
 import re
-import shutil
 import struct
 import subprocess
 import tempfile
 
 import mm3_x87_exp_regression as common
+
+import cc
 
 ROOT = common.ROOT
 ENTRIES = (0x27DCDA, 0x27DD72)
@@ -160,7 +162,7 @@ file(WRITE "${{OUTPUT}}" "${{source}}")
             restored = restored.replace(after, before)
         assert restored == original, 'Seam changed more than the ten constant accesses.'
         raw = out.read_bytes()
-        if newline == '\r\n':
+        if newline == '\r\n' and os.name == 'nt':    # CMake writes the platform's own line ends
             assert b'\n' not in raw.replace(b'\r\n', b'')
     invalid = [original.replace('MEM32(-25034736)', 'MEM32(-25034732)', 1),
                original.replace('MEM32(-25033988) = 1', 'MEM32(-25033988) = 2'),
@@ -277,8 +279,7 @@ class Native:
 
 
 def main():
-    if not shutil.which('cl'):
-        raise SystemExit('Run scripts/enter-env.ps1 first.')
+    cc.require_compiler()
     image = common.Image(str(ROOT / 'game_files/default.xbe'))
     # Exact native first FIFO read addresses, voice select writes and RETs.
     assert image.d[image.raw(0x27DD09):image.raw(0x27DD09)+6] == b'\x8B\x15\x10\x00\x82\xFE'
@@ -294,7 +295,7 @@ def main():
         (folder / 'mm3_apu_mmio.h').write_text('#include <stdint.h>\nuint32_t mm3_apu_mmio_read32(uint32_t);\nvoid mm3_apu_mmio_write32(uint32_t,uint32_t);\n')
         source, executable = folder / 'contract.c', folder / 'contract.exe'; source.write_text(HARNESS)
         for optimization in ('/Od', '/O2'):
-            subprocess.run(['cl', '/nologo', '/W4', '/wd4102', '/wd4189', optimization, '/std:c11', '/D_CRT_SECURE_NO_WARNINGS',
+            cc.run(['cl', '/nologo', '/W4', '/wd4102', '/wd4189', optimization, '/std:c11', '/D_CRT_SECURE_NO_WARNINGS',
                 '/I' + str(ROOT / 'src'), '/I' + str(ROOT / 'tools/xboxrecomp/include'),
                 '/Fo:' + str(folder / 'contract.obj'), '/Fe:' + str(executable), str(source)], cwd=folder, check=True)
             for case in CASES:

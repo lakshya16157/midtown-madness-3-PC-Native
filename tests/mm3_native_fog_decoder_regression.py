@@ -1,9 +1,10 @@
 """Compile the exact production ordered fog decoder without GPU/game assets."""
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
+
+import cc
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "tools/xboxrecomp"
@@ -120,8 +121,7 @@ int main(void) {
 '''
 
 if __name__ == "__main__":
-    if not shutil.which("cl"):
-        raise SystemExit("Run scripts/enter-env.ps1 first.")
+    cc.require_compiler()
     source = (RUNTIME / "src/kernel/nv2a_pb_exec.c").read_text()
     decoder = re.search(r"^    static uint32_t fog_words\[.*?^    fog_word = (?:ramp_word = )?(?:tris_word = )?0;\n",
                         source, re.M | re.S)
@@ -131,7 +131,7 @@ if __name__ == "__main__":
         code = folder / "contract.c"
         code.write_text(CONTRACT.replace("DECODER", decoder.group()))
         executable = folder / "contract.exe"
-        subprocess.run(["cl", "/nologo", "/W4", "/WX", "/O2", "/std:c11",
+        cc.run(["cl", "/nologo", "/W4", "/WX", "/O2", "/std:c11",
                         "/D_CRT_SECURE_NO_WARNINGS", "/I" + str(RUNTIME / "src/video"),
                         str(code), "/Fo:" + str(folder / "contract.obj"),
                         "/Fe:" + str(executable)], check=True, cwd=folder)

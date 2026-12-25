@@ -14,6 +14,8 @@ import shutil
 import subprocess
 import tempfile
 
+import cc
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location(
     "native_projector", ROOT / "tests/mm3_headlight_projector_regression.py")
@@ -329,8 +331,7 @@ def main():
     parser.add_argument("--prepass", action="store_true", help="Emit pre-cull sources before their visible native callbacks")
     parser.add_argument("--variants", nargs="+", default=["baseline", "no_scan", "one_check", "axis_break", "combined", "current"])
     args = parser.parse_args()
-    if not shutil.which("cl"):
-        raise SystemExit("Run scripts/enter-env.ps1 first so cl.exe is available.")
+    cc.require_compiler()
     current = (ROOT / "src/mm3_car_lighting.c").read_text()
     baseline = args.baseline.read_text() if args.baseline else reference_costs(current)
     variants = {"baseline": baseline, "no_scan": no_scan(baseline),
@@ -369,7 +370,7 @@ def main():
                           and "    car_light_frame();" not in function(producer, "car_light_submit"))
             for counted in ([1] if args.counts_only else [0, 1]):
                 executable = folder / f"{name}-{counted}.exe"
-                result = subprocess.run(["cl", "/nologo", "/W3", "/O2", "/DNDEBUG", "/std:c11",
+                result = cc.run(["cl", "/nologo", "/W3", "/O2", "/DNDEBUG", "/std:c11",
                                 f"/DBENCH_COUNT_OPS={counted}", f"/DBENCH_HAS_RESET_HOOK={has_reset}",
                                 f"/DBENCH_EXPECT_BOUNDED={bounded}",
                                 f"/DBENCH_STRESS={int(args.stress)}",

@@ -5,9 +5,10 @@ nv2a-wbc-wait CTest; this fixture checks when the title requests that barrier.
 """
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
+
+import cc
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -138,8 +139,7 @@ def _kick_helpers(manual):
             'static void mm3_gap_begin(void) {}\nstatic void mm3_gap_end(void) {}\n' + lag + '\n')
 
 def main():
-    if not shutil.which("cl"):
-        raise SystemExit("Run scripts/enter-env.ps1 first.")
+    cc.require_compiler()
     manual = (ROOT / "src/recomp_manual.c").read_text()
     kick = _kick_helpers(manual) + re.search(r"^void sub_00344AB0\(void\)\n\{.*?^\}", manual, re.M | re.S).group()
     with tempfile.TemporaryDirectory(prefix="mm3-pushbuffer-run-ahead-") as path:
@@ -147,7 +147,7 @@ def main():
         source, executable = folder / "contract.c", folder / "contract.exe"
         source.write_text(SOURCE.replace("/* NATIVE_KICK */", kick))
         for optimization in ("/Od", "/O2"):
-            subprocess.run(["cl", "/nologo", "/W4", optimization, "/std:c11",
+            cc.run(["cl", "/nologo", "/W4", optimization, "/std:c11",
                             "/I" + str(ROOT / "src"),
                             "/I" + str(ROOT / "tools/xboxrecomp/include"),
                             "/Fo:" + str(folder / "contract.obj"),

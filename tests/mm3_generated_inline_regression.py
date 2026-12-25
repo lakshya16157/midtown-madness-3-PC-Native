@@ -7,12 +7,13 @@ import argparse
 import json
 from pathlib import Path
 import re
-import shutil
 import statistics
 import subprocess
 import tempfile
 
 import mm3_x87_exp_regression as common
+
+import cc
 
 ROOT=common.ROOT
 ENTRIES=('sub_00259180','sub_00259722','sub_002598CD','sub_00012D29',
@@ -23,8 +24,9 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output',type=Path)
     args=parser.parse_args()
-    if not shutil.which('cl'):
-        raise SystemExit('Run scripts/enter-env.ps1 first.')
+    if cc.require_compiler()!='msvc':
+        print('skipped: compares MSVC\'s own /Ob1 and /Ob2 inlining')
+        return
     bodies={}
     for path in (ROOT/'src/recomp/gen').glob('recomp_*.c'):
         data=path.read_text()
