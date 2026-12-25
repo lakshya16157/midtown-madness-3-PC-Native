@@ -8,6 +8,7 @@ import struct
 import threading
 import tempfile
 from types import SimpleNamespace
+import sys
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -486,11 +487,27 @@ class UpdateSwapTest(unittest.TestCase):
         def replace(source, target):
             calls.append(source)
             if len(calls) == 2:
-                raise PermissionError(13, "denied")
+                raise OSError(5, "input/output error")
             return real_replace(source, target)
         with patch.object(setup.os, "replace", replace), self.assertRaises(setup.InstallError):
             setup.apply_update(self.new, self.current)
         self.assertEqual(self.current.read_bytes(), b"old")
+
+    @unittest.skipUnless(sys.platform == "win32", "only Windows refuses to move a file that is open")
+    def test_moves_wait_while_a_virus_scanner_reads_the_files(self):
+        folder = self.dir / "game_files.partial"
+        folder.mkdir()
+        (folder / "Data_dvd.zip").write_bytes(b"data")
+        held = (folder / "Data_dvd.zip").open("rb")
+        timer = threading.Timer(0.5, held.close)
+        timer.start()
+        lines = []
+        setup.replace_file(folder, self.dir / "game_files", 20.0, lines.append)
+        timer.join()
+        self.assertEqual((self.dir / "game_files/Data_dvd.zip").read_bytes(), b"data")
+        self.assertEqual(lines, ["Waiting for the virus scanner..."])
+        with self.current.open("rb"), self.assertRaises(PermissionError):
+            setup.replace_file(self.new, self.current, 0.3)
 
     def test_restart_keeps_the_options_but_never_goes_straight_to_an_install(self):
         self.assertEqual(setup.restart_args(["--dest", "D:/MM3", "--install-now", "--update", "--relaunch"]),

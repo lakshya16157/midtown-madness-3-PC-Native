@@ -37,6 +37,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import typing
 import urllib.error
 import urllib.parse
@@ -428,6 +429,22 @@ def shorten(path: str, limit: int = 52) -> str:
     return path[:head] + "..." + path[-(keep - head):]
 
 
+def replace_file(source: Path, target: Path, patience: float = 30.0, log=None) -> None:
+    """os.replace that outlasts a virus scanner: Windows refuses to move a file, or a folder with one in it, that is
+    just being scanned. Its own scanner takes about 5 seconds for a freshly written 300 MB archive."""
+    end = time.monotonic() + patience
+    while True:
+        try:
+            return os.replace(source, target)
+        except PermissionError:
+            if os.name != "nt" or time.monotonic() >= end:
+                raise
+            if log:
+                log("Waiting for the virus scanner...")
+                log = None
+            time.sleep(0.2)
+
+
 def free_bytes(path: Path) -> int:
     probe = path
     while not probe.exists() and probe != probe.parent:
@@ -541,7 +558,7 @@ def restore_missing_files(iso_path: Path, dest: Path, log, progress) -> int:
             temporary = target.with_name(target.name + ".restoring")
             try:
                 iso.extract(entry, str(temporary))
-                os.replace(temporary, target)
+                replace_file(temporary, target)
             finally:
                 temporary.unlink(missing_ok=True)
             done += entry.size
@@ -610,11 +627,11 @@ def extract_game(iso_path: Path, dest: Path, extra_cars: bool, log, progress, ca
                     temporary.write_bytes(xbe)
                 else:
                     iso.extract(entry, str(temporary))
-                os.replace(temporary, target)
+                replace_file(temporary, target)
             done += entry.size
             progress(done / total, f"Extracting game files... {index}/{len(files)}")
     marker.unlink()
-    os.replace(partial, game_dir)
+    replace_file(partial, game_dir, 120.0, log)
     log("Game files extracted.")
 
 
@@ -665,7 +682,7 @@ def install_game_exe(dest: Path, log, replace_exe: bool = True) -> None:
         if NATIVE_LINUX and source.name == GAME_EXE:
             os.chmod(temporary, 0o755)
         try:
-            os.replace(temporary, target)
+            replace_file(temporary, target, 10.0)
         except PermissionError:
             temporary.unlink(missing_ok=True)
             raise InstallError("Midtown Madness 3 is running. Close the game and run setup again.")
@@ -830,7 +847,7 @@ def install_dlc(source: Path, game_dir: Path, log) -> None:
                         preserved += 1
                         continue
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    os.replace(staged / pack / relative, target)
+                    replace_file(staged / pack / relative, target)
                     copied += 1
         log(f"DLC import: {len(packs)} packs checked, {copied} files installed; "
             f"{preserved} existing assets preserved.")
@@ -1870,7 +1887,7 @@ def apply_update(new_file: Path, current: Path) -> None:
         raise InstallError(f"Setup cannot replace itself in {current.parent} ({error.strerror or error}). "
                            f"Download the new version by hand from {RELEASES_PAGE}") from error
     try:
-        os.replace(new_file, current)
+        replace_file(new_file, current)
     except OSError as error:
         with contextlib.suppress(OSError):
             os.replace(old, current)
