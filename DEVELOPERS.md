@@ -410,8 +410,8 @@ Most examples use PowerShell 7 (`pwsh`); the pinned-version commands below use
 Windows' built-in `powershell` and also work with `pwsh`.
 
 ```powershell
-git clone --recurse-submodules https://github.com/lakshya16157/midtown-madness-3-PC-Native.git
-cd midtown-madness-3-PC-Native
+git clone --recurse-submodules https://github.com/lakshya16157/midtown-madness-3-native.git
+cd midtown-madness-3-native
 pwsh scripts\setup.ps1 -Iso "D:\Games\Midtown Madness 3 (USA).iso"
 pwsh scripts\play.ps1            # -Keyboard to drive with the keyboard
 ```
@@ -441,9 +441,13 @@ install CMake and Ninja in the venv (`python -m pip install "cmake>=3.20,<4" nin
 setup uses Ninja Multi-Config and keeps the same `build\<Config>` output paths.
 Run these commands from the repository directory, not its parent folder.
 
+### Android
+
+The app is built on Linux from the same sources and the same generated code: [android/README.md](android/README.md).
+
 ### Current version on main
 
-The default [main branch](https://github.com/lakshya16157/midtown-madness-3-PC-Native/tree/main)
+The default [main branch](https://github.com/lakshya16157/midtown-madness-3-native/tree/main)
 contains the square bottom-left race map, aligned corner routes and markers,
 useful file/crash diagnostics, desktop shortcuts and icons, native tree
 physics/audio fixes, and car workshop improvements. The tested runtime remains
@@ -459,7 +463,7 @@ The normal clone and setup instructions above include these updates. Run
 
 ### Reproduce an earlier version (`v2026.10.12.3`)
 
-The tag **[v2026.10.12.3](https://github.com/lakshya16157/midtown-madness-3-PC-Native/tree/v2026.10.12.3)**
+The tag **[v2026.10.12.3](https://github.com/lakshya16157/midtown-madness-3-native/tree/v2026.10.12.3)**
 pins this fork's gameplay improvements at that snapshot: race/menu loading and heap fixes, building
 detail fades, visibility and rendering work, corrected imported-car shadow
 generation, and the ten researched car presets with their gearing and gauges.
@@ -478,7 +482,7 @@ Xbox C alone does not contain this fork's native hooks, runtime patch or car dat
 Build this checkout in a separate directory, using your own supported disc image:
 
 ```powershell
-git clone --branch v2026.10.12.3 --recurse-submodules https://github.com/lakshya16157/midtown-madness-3-PC-Native.git mm3-improved
+git clone --branch v2026.10.12.3 --recurse-submodules https://github.com/lakshya16157/midtown-madness-3-native.git mm3-improved
 cd mm3-improved
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup.ps1 -Iso "D:\Games\Midtown Madness 3 (USA).iso"
 tools\venv\Scripts\python.exe tools\car-mods\prepare.py --config tools\car-mods\cars.json --apply
@@ -569,6 +573,18 @@ newer recompiler (upstream v0.13.x) translates ~3.6k functions differently and h
 through a play session yet; try it with `MM3_GENERATOR_DIR=tools\xboxrecomp`. The hooks in
 `CMakeLists.txt` find each wrapped function's chunk themselves, so any regeneration builds
 without edits.
+
+### Faster game code (`MM3_GEN_FAST`)
+
+The recompiled functions can pass the Xbox processor's registers to each other in the PC's own registers instead of
+storing them in memory around every call (`scripts/mm3_gen_fast.py`, `src/mm3_gen_fast.h`). This needs clang.
+
+- **Linux:** on by default when clang compiles the game.
+- **Windows:** MSVC has no such calling convention, so clang compiles the recompiled code only and MSVC everything
+  else. Fetch it once with `python -I scripts\get_clang.py` (Python 3.14; into `tools\bin\llvm`), or name another
+  one with `-DMM3_GAME_CLANG=C:\path\clang.exe` (18 or newer). Without clang the build is the same as before.
+- `-DMM3_GEN_FAST=OFF` turns it off. `tests/game_speed/` compares two builds: it calls the game's own functions with
+  the same input in both, and reports every difference and the time.
 
 ### Linux (SDL3 GPU renderer, Vulkan)
 
@@ -1222,7 +1238,7 @@ period hardware. [Mad Catz MC2 manual](https://m.media-amazon.com/images/I/71R61
 | `RECOMP_KERNEL_SUMMARY` | `1`: collect and print periodic kernel-call totals (off during normal play). |
 | `RECOMP_CS_COUNTERS` | `1`: count critical-section entries/exits for contention diagnostics (off during normal play). |
 | `RECOMP_CS_TRACE_CONTENTION` | `1`: print the first 16 contended lock waits, holder sites, guest stacks and matching acquisitions. Off during normal play to avoid synchronous logging around allocator/audio locks. |
-| `RECOMP_HITCH_TRACE` | `1`: report slow command submissions, shader compilation, GPU waits, and file reads with QPC timestamps (off during normal play). |
+| `RECOMP_HITCH_TRACE` | `1`: report slow command submissions, shader compilation, GPU waits, and file reads with QPC timestamps (off during normal play). `light`: the same with one clock read per 64 command packets; the default on Linux and Android with the log on and more than 4 processors. |
 | `RECOMP_AUDIO_PROFILE` | `1`: bounded one-second audio processing, deadline, condition-wait and output-queue observations, with QPC timestamps; stops after 600 reports. Queue observations are not an underrun counter. Off during normal play. |
 | `RECOMP_AUDIO_HIRES_WAIT` | MM3 game profiles default to `1`: use a native Windows high-resolution timer and wake event for audio deadlines. Ordinary commands wake the idle producer without interrupting an unchanged native deadline; pause, exit and backend changes remain urgent. Falls back to the existing condition wait if unavailable. Set `0` to use the condition wait. |
 | `RECOMP_AUDIO_PACING` | Default: a steady 5.333 ms clock (exact 48 kHz carry) for the sound frame thread, whose schedule a gentle correction nudges to hold the XAudio2 queue at `RECOMP_XA2_TARGET_BUFFERS` (default 8 periods, 43 ms; 250 us per buffer off target, at most 1 ms a period); a hitch is made up by rendering the owed periods back to back only while the queue is under its band, a stall over 250 ms restarts the clock, and a queue more than four periods short refills in a short burst. A dry-out raises the target by 2 (up to 16), one buffer goes back per clean minute. `queue`: the earlier queue-mark pacing (render to a high mark when the queue reaches a low mark). The one-minute `[APU] output last 60 s` line reports the pacing counters; `RECOMP_AUDIO_HOST=1` adds `q_min`, `q_max` and `burst` (periods submitted under 3 ms after the previous one) to its per-second line. |

@@ -182,7 +182,8 @@ int main(void){disabled();intervals();invalid();floating_point();abi();puts("PAS
 def _kick_helpers(manual):
     lag = re.search(r'^static uint32_t kick_ring_lag\(.*?^\}', manual, re.M | re.S).group()
     return ('static int s_kick_cursor = 0;\n'
-            'uint32_t nv2a_pb_exec_cursor(void) { return 0; }\n' + lag + '\n')
+            'uint32_t nv2a_pb_exec_cursor(void) { return 0; }\n'
+            'static void mm3_gap_begin(void) {}\nstatic void mm3_gap_end(void) {}\n' + lag + '\n')
 
 def main():
     if not shutil.which('cl'):

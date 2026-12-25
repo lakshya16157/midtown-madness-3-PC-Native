@@ -56,6 +56,26 @@ void mcpx_apu_mmio_write(MCPXAPUState *state, uint64_t address, uint64_t value, 
     dirty_environment();
 }
 
+/* A command queue stopped by an interrupt nobody has taken: the reading thread takes it (mm3_sound_wait.c). */
+static unsigned taken, queue_stopped;
+int mm3_sound_wait_on(void) { return 1; }
+int mcpx_apu_take_interrupt(MCPXAPUState *state)
+{
+    CHECK(state == (MCPXAPUState *)(uintptr_t)0x12340000);
+    ++taken;
+    if (!queue_stopped) return 0;
+    queue_stopped = 0; registers[0x20010 / 4] = 0x80u;
+    return 1;
+}
+
+static void check_stopped_queue(void)
+{
+    registers[0x20010 / 4] = 0x80u; CHECK(mm3_apu_mmio_read32(0xFE820010u) == 0x80u && taken == 0);
+    registers[0x20010 / 4] = 0x40u; CHECK(mm3_apu_mmio_read32(0xFE820010u) == 0x40u && taken == 1);
+    queue_stopped = 1; CHECK(mm3_apu_mmio_read32(0xFE820010u) == 0x80u && taken == 2);
+    registers[0x202F8 / 4] = 0x40u; CHECK(mm3_apu_mmio_read32(0xFE8202F8u) == 0x40u && taken == 2);
+}
+
 static LONG CALLBACK handler(PEXCEPTION_POINTERS exception)
 {
     if (exception->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION)
@@ -141,6 +161,7 @@ int main(int argc, char **argv)
     CHECK(mm3_apu_mmio_get_enabled() == native);
     if (native) {
         check_environment();
+        check_stopped_queue();
         check_memory_fallback(0xFE880000u);
         check_memory_fallback(0xFE820011u);
         PVOID cookie = AddVectoredExceptionHandler(1, handler); CHECK(cookie);

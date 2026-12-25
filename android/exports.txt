@@ -1,0 +1,4 @@
+{
+  global: JNI_OnLoad; Java_*; mm3_android_main;
+  local: *;
+};

@@ -44,6 +44,7 @@ void nv2a_d3d_sky_fog_ramp(uint32_t addr, uint32_t format, float row, float scal
 }
 static unsigned holds;
 static int s_replaying; /* nv2a_pb_exec.c: a replayed frame ignores the hold tag */
+static unsigned s_host_words; /* nv2a_pb_exec.c: between the words of a host packet */
 void nv2a_d3d_hold_frame(void) { ++holds; }
 static unsigned plain;
 static void feed(uint32_t subch,uint32_t method,uint32_t param) {

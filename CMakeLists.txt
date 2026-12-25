@@ -7,7 +7,10 @@ endif()
 # The recompiled game code uses x86 SIMD intrinsics for the guest's MMX/SSE,
 # and the runtime traps hardware registers by decoding x86-64 instructions,
 # so the host must be x86-64 (Windows, Linux or an Intel Mac).
-if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+if(ANDROID AND CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
+    # Android arm64: SSE through sse2neon, device pages through mmio_decode_a64.h.
+    set(MM3_ARM64 ON)
+elseif(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     message(FATAL_ERROR "MM3 needs an x86-64 host; this is ${CMAKE_SYSTEM_PROCESSOR}")
 endif()
 
@@ -19,7 +22,11 @@ if(NOT MSVC)
     add_compile_options(-fwrapv -fno-strict-aliasing)
     # Instruction scheduling for the Steam Deck's Zen 2 cores. Tuning only: no
     # newer instructions, so the binary still runs on any x86-64 PC.
-    set(MM3_TUNE_CPU "znver2" CACHE STRING "Clang/GCC -mtune target for non-MSVC builds (empty: none)")
+    set(_mm3_tune znver2)
+    if(MM3_ARM64)
+        set(_mm3_tune cortex-a715)  # the weakest fast core among the test devices (Dimensity 7200)
+    endif()
+    set(MM3_TUNE_CPU "${_mm3_tune}" CACHE STRING "Clang/GCC -mtune target for non-MSVC builds (empty: none)")
     if(MM3_TUNE_CPU)
         add_compile_options(-mtune=${MM3_TUNE_CPU})
     endif()
@@ -30,6 +37,80 @@ if(NOT MSVC)
         add_compile_options("$<$<NOT:$<CONFIG:Debug>>:-flto=thin>")
         add_link_options("$<$<NOT:$<CONFIG:Debug>>:-flto=thin>" -fuse-ld=lld)
     endif()
+    # Branch counts of a real play session, recorded by the PC's PGO build and
+    # placed on this build's sources (scripts/mm3_play_profile.py, further down).
+    # After a change of the counts or of the sources' lines, a clean build applies it everywhere.
+    set(MM3_PLAY_PROFILE "" CACHE FILEPATH "Play counts (android/play-counts.json.gz) for clang builds; empty: none")
+    if(MM3_PLAY_PROFILE AND CMAKE_C_COMPILER_ID MATCHES "Clang")
+        set(MM3_SAMPLE_PROFILE "${CMAKE_CURRENT_BINARY_DIR}/play.prof")
+        add_compile_options("-fprofile-sample-use=${MM3_SAMPLE_PROFILE}" "SHELL:-mllvm -sample-profile-use-profi")
+        # Hot, normal and never-run code in separate parts of the library.
+        add_link_options("-fprofile-sample-use=${MM3_SAMPLE_PROFILE}" -Wl,-z,keep-text-section-prefix
+            -Wl,-mllvm,-split-machine-functions
+            "-Wl,--symbol-ordering-file=${MM3_SAMPLE_PROFILE}.order" -Wl,--no-warn-symbol-ordering)
+    endif()
+endif()
+
+if(MM3_ARM64)
+    add_compile_definitions(RECOMP_SSE2NEON=1 SSE2NEON_PRECISE_MINMAX=1)
+    include_directories(BEFORE ${CMAKE_CURRENT_SOURCE_DIR}/src/compat/arm64)
+    # x86 never fuses a*b+c; keep the guest's float results the same.
+    add_compile_options(-ffp-contract=off)
+    # Plain char is unsigned on ARM, signed where this code was written.
+    add_compile_options(-fsigned-char)
+    # Phones with 16 KB memory pages refuse a library aligned to 4 KB.
+    add_link_options(-Wl,-z,max-page-size=16384)
+    # Every 64-bit phone, the ones with only Cortex-A53 or A73 cores too. Of 7.3 million instructions
+    # about 5,000 were newer: atomics, which the outlined versions pick when the app starts
+    # (single instructions from ARMv8.1 on), and RCpc loads.
+    add_compile_options(-march=armv8-a -moutline-atomics)
+    # The NDK's hardening defaults cost work in each of 40,000 recompiled functions.
+    add_compile_options(-fno-stack-protector -U_FORTIFY_SOURCE)
+endif()
+
+# Clang: generated functions hand the guest registers to each other in host registers
+# (scripts/mm3_gen_fast.py; tests/mm3_gen_fast_regression.py). It replaces the register locals below.
+# Microsoft's compiler has no such calls. On Windows clang compiles the recompiled code, and only that, when there is
+# one: tools/bin/llvm (scripts/get_clang.py) or -DMM3_GAME_CLANG=...\\clang.exe. Without it, or with an empty
+# MM3_GAME_CLANG, MSVC compiles everything in the ordinary form.
+set(_mm3_fast OFF)
+if(MSVC AND NOT CMAKE_C_COMPILER_ID MATCHES "Clang" AND NOT MM3_PGO)
+    set(_mm3_clang "")
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/bin/llvm/bin/clang.exe")
+        set(_mm3_clang "${CMAKE_CURRENT_SOURCE_DIR}/tools/bin/llvm/bin/clang.exe")
+    endif()
+    set(MM3_GAME_CLANG "${_mm3_clang}" CACHE FILEPATH "clang.exe (18 or newer) for the recompiled code; empty: MSVC")
+    if(MM3_GAME_CLANG)
+        execute_process(COMMAND "${MM3_GAME_CLANG}" -dumpversion OUTPUT_VARIABLE _mm3_clang_version
+            RESULT_VARIABLE _mm3_clang_result OUTPUT_STRIP_TRAILING_WHITESPACE)
+        if(NOT _mm3_clang_result EQUAL 0 OR _mm3_clang_version VERSION_LESS 18)
+            message(FATAL_ERROR "MM3_GAME_CLANG: ${MM3_GAME_CLANG} is not a clang of version 18 or newer (${_mm3_clang_version})")
+        endif()
+        message(STATUS "Recompiled code: clang ${_mm3_clang_version}, ${MM3_GAME_CLANG}")
+        set(_mm3_fast ON)
+    endif()
+elseif(CMAKE_C_COMPILER_ID MATCHES "Clang")
+    set(_mm3_fast ON)
+endif()
+option(MM3_GEN_FAST "Generated functions pass the guest registers in host registers" ${_mm3_fast})
+if(MM3_GEN_FAST AND MSVC AND NOT MM3_GAME_CLANG)
+    message(FATAL_ERROR "MM3_GEN_FAST needs clang on Windows: set MM3_GAME_CLANG")
+endif()
+if(MM3_GEN_FAST OR MM3_ARM64)
+    # The registers are one block (recomp_guest_slot.h), for every library here.
+    add_compile_definitions(RECOMP_GUEST_SLOT=1)
+endif()
+if(MM3_GEN_FAST AND NOT MM3_ARM64 AND NOT MSVC)
+    # This pass of the x86 backend makes the byte load of `eax = (eax & ~0xFF) | byte` one that clears the
+    # upper bits (clang 18 and 21, found by the regression test). With LTO the linker generates the code.
+    add_compile_options("SHELL:-mllvm -fixup-byte-word-insts=0")
+    if(MM3_THIN_LTO)
+        add_link_options("-Wl,-mllvm,-fixup-byte-word-insts=0")
+    endif()
+endif()
+if(MM3_GEN_FAST AND NOT MSVC)
+    include(CheckCCompilerFlag)
+    check_c_compiler_flag("-Xclang -no-enable-noundef-analysis" MM3_HAS_NOUNDEF_SWITCH)   # clang 14 has nothing to switch off
 endif()
 
 set(CMAKE_C_STANDARD 11)
@@ -92,7 +173,10 @@ set(XBOXRECOMP_DSP_PROGRAM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/game_files/dsp" CACH
 set(XBOXRECOMP_NV2A_SHADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/mods/shaders/nv2a")
 # Combiner configurations whose specialised shaders are built with the game:
 # Wine/Proton (the Steam Deck) cannot compile them (tools/shader_states).
-set(XBOXRECOMP_PS_STATES "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/mm3_ps_states.txt")
+# Android writes its pixel shaders itself (nv2a_ps_spirv.h): 18 MB less.
+if(NOT ANDROID)
+    set(XBOXRECOMP_PS_STATES "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/mm3_ps_states.txt")
+endif()
 if(NOT WIN32)
     # The MM3 runtime patch includes <windows.h> in a few runtime files too: give them the
     # runtime's own POSIX Win32 layer (src/compat/posix/windows.h).
@@ -328,6 +412,10 @@ list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_001DE752 sub_001DE012 sub_001DE995
 # CPUID answered by the runtime, so it is no longer replaced here.
 # The CRT remainder loop tests FPREM's C2, independently of a previous FCMP.
 list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_00253748)
+# DirectSound's wait for a stopped sound: the waiting thread takes the chip's interrupt (src/mm3_sound_wait.c).
+list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_0027DE04)
+# ... and its hand-over of changed reverb settings, which waited for the effects program to take the last ones.
+list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_0027ABEF sub_0027B258)
 # Preserve the merged zero-flag tests in the native pedestrian arrival query.
 list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_001466D9)
 # Carry projected name-marker identity through the native UI vertex packer.
@@ -370,7 +458,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_route_diagnostics_seam.cmake")
 list(APPEND MM3_SEAM_FUNCTIONS sub_0024FA01 sub_0024F917 sub_0024F964)
 include("${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_route_cancel_seam.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_apu_mmio_seam.cmake")
-list(APPEND MM3_SEAM_FUNCTIONS sub_0027DCDA sub_0027DD72)
+list(APPEND MM3_SEAM_FUNCTIONS sub_0027DCDA sub_0027DD72 sub_00357B67)
 include("${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_audio_resource_pool_seam.cmake")
 list(APPEND MM3_SEAM_FUNCTIONS sub_0017BB4B)
 list(APPEND MM3_SEAM_FUNCTIONS sub_00224A07)
@@ -506,7 +594,14 @@ option(MM3_GEN_X87_LOCALS "x87-heavy generated functions keep their x87 state in
 # Measured 0.81x the time on sampled functions; tests/mm3_gen_x87_locals_regression.py
 # --gpr --all: 2,751 of 2,772 functions identical, 0 failures (11-19).
 option(MM3_GEN_GPR_LOCALS "Call-free generated functions keep their integer registers in locals" ON)
+# Register passing (above) replaces the register locals.
+if(MM3_GEN_FAST)
+    set(MM3_GEN_GPR_LOCALS OFF)
+endif()
 set(MM3_GEN_CACHE_ARGS "")
+if(MM3_GEN_FAST)
+    list(APPEND MM3_GEN_CACHE_ARGS "--fast")
+endif()
 if(MM3_GEN_X87_LOCALS)
     list(APPEND MM3_GEN_CACHE_ARGS "--x87-locals")
 endif()
@@ -518,6 +613,7 @@ if(MM3_GEN_REGISTER_CACHE)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_gen_register_cache.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_gen_x87_locals.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_gen_x87_static.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_gen_gpr_locals.py")
     foreach(gen_source IN LISTS RECOMP_GEN_SOURCES)
         get_filename_component(gen_dir "${gen_source}" DIRECTORY)
@@ -530,7 +626,8 @@ endif()
 list(REMOVE_DUPLICATES distance_owners)
 # Regeneration must refresh every transformed copy, including definition-only
 # hooks, even when the generated filenames stay the same or owners move chunks.
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${distance_owners})
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${distance_owners}
+    "${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_apu_mmio_all.py")
 foreach(distance_input IN LISTS distance_owners)
     get_filename_component(distance_name "${distance_input}" NAME)
     set(distance_output "${CMAKE_CURRENT_BINARY_DIR}/hooked_chunks/${distance_name}")
@@ -573,6 +670,24 @@ foreach(distance_input IN LISTS distance_owners)
             mm3_add_apu_mmio(distance_content ${apu_owner})
         endif()
     endforeach()
+    # Every other fixed sound-chip register, after the exact checks above.
+    set(apu_statements 0)
+    if(owner_sub_0027DCDA STREQUAL distance_input)
+        set(apu_statements 281)
+    elseif(owner_sub_00357B67 STREQUAL distance_input)
+        set(apu_statements 2)
+    endif()
+    if(apu_statements)
+        set(apu_text "${CMAKE_CURRENT_BINARY_DIR}/render_distance/${distance_name}.apu")
+        file(WRITE "${apu_text}" "${distance_content}")
+        execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_apu_mmio_all.py"
+                "${apu_text}" ${apu_statements} RESULT_VARIABLE distance_result)
+        if(NOT distance_result EQUAL 0)
+            message(FATAL_ERROR "mm3_apu_mmio_all.py failed on ${distance_name}")
+        endif()
+        file(READ "${apu_text}" distance_content)
+        file(REMOVE "${apu_text}")
+    endif()
     if(owner_sub_0017BB4B STREQUAL distance_input)
         mm3_guard_audio_resource_pool(distance_content)
     endif()
@@ -694,12 +809,65 @@ foreach(distance_input IN LISTS distance_owners)
     endforeach()
     if(distance_cache)
         set_property(SOURCE "${distance_output}" APPEND PROPERTY COMPILE_DEFINITIONS MM3_GEN_REGISTER_CACHE=1)
+        if(MM3_GEN_FAST)
+            # The last pass sees the whole program, so it runs after this loop and writes beside.
+            list(APPEND MM3_FAST_INPUTS "${distance_output}")
+            set(distance_fast "${CMAKE_CURRENT_BINARY_DIR}/fast_chunks/${distance_name}")
+            foreach(distance_property COMPILE_DEFINITIONS COMPILE_OPTIONS)
+                get_source_file_property(distance_value "${distance_output}" ${distance_property})
+                if(distance_value)
+                    set_property(SOURCE "${distance_fast}" PROPERTY ${distance_property} "${distance_value}")
+                endif()
+            endforeach()
+            # They hand on registers nobody uses as undefined values.
+            if(MM3_HAS_NOUNDEF_SWITCH)
+                set_property(SOURCE "${distance_fast}" APPEND PROPERTY COMPILE_OPTIONS -Xclang -no-enable-noundef-analysis)
+            endif()
+            set(distance_output "${distance_fast}")
+        endif()
     endif()
     list(REMOVE_ITEM RECOMP_GEN_SOURCES "${distance_input}")
     list(APPEND RECOMP_GEN_SOURCES "${distance_output}")
 endforeach()
+if(MM3_GEN_FAST)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_gen_fast.py")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_gen_frames.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_gen_live.py")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_gen_fast.py"
+            "${CMAKE_CURRENT_BINARY_DIR}/fast_chunks" ${MM3_FAST_INPUTS}
+        RESULT_VARIABLE distance_result)
+    if(NOT distance_result EQUAL 0)
+        message(FATAL_ERROR "mm3_gen_fast.py failed")
+    endif()
+    include_directories("${CMAKE_CURRENT_BINARY_DIR}/fast_chunks")
+    list(APPEND RECOMP_GEN_SOURCES "${CMAKE_CURRENT_BINARY_DIR}/fast_chunks/recomp_fast_table.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/mm3_gen_fast.c")
+    set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/fast_chunks/recomp_fast_table.c"
+        PROPERTY COMPILE_DEFINITIONS "RECOMP_GENERATED_CODE;MM3_GEN_REGISTER_CACHE=1")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/mm3_gen_fast.c"
+        PROPERTY COMPILE_DEFINITIONS "RECOMP_GENERATED_CODE;MM3_GEN_REGISTER_CACHE=1")
+    if(MSVC)
+        include(cmake/MM3GameClang.cmake)
+    else()
+        add_compile_definitions(MM3_GEN_FAST=1)
+    endif()
+endif()
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+if(MM3_SAMPLE_PROFILE)
+    set(profile_gen "${CMAKE_CURRENT_BINARY_DIR}/hooked_chunks")
+    if(MM3_GEN_FAST)
+        list(APPEND profile_gen "${CMAKE_CURRENT_BINARY_DIR}/fast_chunks")
+    endif()
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_play_profile.py"
+            apply "${MM3_PLAY_PROFILE}" "${MM3_SAMPLE_PROFILE}" --skip "d3d11|win32|_win[.]" --gen ${profile_gen}
+            --src "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/tools/xboxrecomp/src"
+                "${CMAKE_CURRENT_BINARY_DIR}/xboxrecomp/src/apu"
+        RESULT_VARIABLE distance_result)
+    if(NOT distance_result EQUAL 0)
+        message(FATAL_ERROR "mm3_play_profile.py failed")
+    endif()
+endif()
 set(MM3_MENU_HEADER "${CMAKE_CURRENT_BINARY_DIR}/native_menu/mm3_menu_resources.h")
 add_custom_command(OUTPUT "${MM3_MENU_HEADER}"
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/native-menu/generate.py"
@@ -721,7 +889,20 @@ add_custom_command(OUTPUT "${MM3_LOGO_HEADER}"
     COMMENT "Reading the launcher logo from the installed game"
     VERBATIM)
 
-add_executable(${PROJECT_NAME}
+# On Android SDLActivity loads the game as libmain.so.
+macro(mm3_add_game)
+    if(ANDROID)
+        add_library(${PROJECT_NAME} SHARED ${ARGN})
+        target_sources(${PROJECT_NAME} PRIVATE android/mm3_android.c)
+        # Only the names Java looks up leave the library, so the link can reach the rest directly.
+        target_link_options(${PROJECT_NAME} PRIVATE
+            "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/android/exports.txt")
+        set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME main)
+    else()
+        add_executable(${PROJECT_NAME} ${ARGN})
+    endif()
+endmacro()
+mm3_add_game(
     src/derived_cache.c
     src/fixed_step.c
     src/feature_switch.c
@@ -779,6 +960,7 @@ add_executable(${PROJECT_NAME}
  src/mm3_route_diagnostics.c
  src/mm3_zone_diagnostics.c
  src/mm3_apu_mmio.c
+ src/mm3_sound_wait.c
  src/mm3_direct_log.c
  src/mm3_steam_overlay.c
     src/mm3_collision_profile.c
@@ -827,6 +1009,8 @@ add_executable(${PROJECT_NAME}
  src/mm3_lamp_glow.c
  src/mm3_light_queue.c
  src/mm3_light_watch.c
+ src/mm3_light_jobs.c
+ src/mm3_jobs.c
  src/mm3_darkness_monitor.c
  src/mods/widescreen.c
  src/mods/draw_distance.c
@@ -904,7 +1088,7 @@ set_property(SOURCE src/mm3_launcher.c APPEND PROPERTY COMPILE_DEFINITIONS MM3_L
 set_property(SOURCE src/mm3_launcher.c APPEND PROPERTY COMPILE_DEFINITIONS MM3_LAUNCHER_NETWORK=1)
 # The release this build belongs to: the launcher's title and the first log
 # line show it, so a report says which version it came from.
-set(MM3_VERSION "2.8.11")
+set(MM3_VERSION "2.9.0")
 set_property(SOURCE src/mm3_launcher.c src/main.c APPEND PROPERTY COMPILE_DEFINITIONS
     "MM3_VERSION=\"${MM3_VERSION}\"")
 if(WIN32)

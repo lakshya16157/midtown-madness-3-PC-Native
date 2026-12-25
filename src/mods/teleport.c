@@ -83,11 +83,63 @@ static char result[128] = "not ready";
 /* Every car the player update touches (AI included), for the AI-start check. */
 static struct { uint32_t player, vtable; float x, z, fx, fz; DWORD tick; } cars[16];
 
+#ifdef __ANDROID__
+/* Which touch controls are on screen: the driving ones while the car is updated in the frames shown.
+ * Counted in frames, not time: a hitch shows no frame and so changes nothing (a 500 ms clock put the
+ * menu buttons up for a moment at each long one), and the few updates a race gets while it loads are
+ * no run of frames, so the loading screen keeps its A button. */
+#define DRIVE_FRAMES 10u
+extern uint32_t xbox_FramebufferFlips(void);
+static volatile LONG drive_flip, drive_run, drive_since;
+
+/* A menu laid out with items to choose from (menu_mouse.c) that came up while the car drove: the race is
+ * over. The car is simulated for seconds more behind the results, and the driving controls stayed. One
+ * that was there before the driving began is none (whatever it is, the player drives). */
+static volatile LONG menu_flip, menu_since;
+void mm3_menu_items_shown(unsigned count)
+{
+    uint32_t now = xbox_FramebufferFlips();
+    if (now - (uint32_t)menu_flip > 3u) {
+        static unsigned said;
+        InterlockedExchange(&menu_since, (LONG)now);
+        if ((uint32_t)drive_run >= DRIVE_FRAMES && now - (uint32_t)drive_flip <= DRIVE_FRAMES && said++ < 30u)
+            fprintf(stderr, "[MM3_ANDROID] a menu of %u items came up over the drive\n", count);
+    }
+    InterlockedExchange(&menu_flip, (LONG)now);
+}
+
+static int menu_over_drive(void)
+{
+    uint32_t now = xbox_FramebufferFlips();
+    return menu_flip && now - (uint32_t)menu_flip <= 3u && now - (uint32_t)menu_since >= 3u &&
+           (uint32_t)menu_since - (uint32_t)drive_since > DRIVE_FRAMES && (uint32_t)menu_since - (uint32_t)drive_since < 1u << 31;
+}
+
+static void drive_note(void)
+{
+    uint32_t now = xbox_FramebufferFlips(), last = (uint32_t)drive_flip;
+    if (now == last) return;
+    if (now - last > DRIVE_FRAMES) InterlockedExchange(&drive_since, (LONG)now);
+    InterlockedExchange(&drive_run, now - last <= DRIVE_FRAMES ? drive_run + 1 : 1);
+    InterlockedExchange(&drive_flip, (LONG)now);
+}
+
+int mm3_touch_driving(void)
+{
+    return InterlockedCompareExchange(&keyboard_active, 0, 0) && (uint32_t)drive_run >= DRIVE_FRAMES &&
+           xbox_FramebufferFlips() - (uint32_t)drive_flip <= DRIVE_FRAMES && !menu_over_drive() &&
+           MEM8(0x00429DB2u) == 0 && MEM32(0x00431610u) == 0;
+}
+#endif
+
 int mm3_keyboard_driving(void)
 {
     DWORD tick = (DWORD)InterlockedCompareExchange(&keyboard_sampled, 0, 0);
     if (!InterlockedCompareExchange(&keyboard_active, 0, 0) ||
         GetTickCount() - tick >= 500u) return 0;
+#ifdef __ANDROID__
+    if (menu_over_drive()) return 0;           /* taps choose its items at once */
+#endif
     /* Pause singleton 1E25C1 returns 429DB0. Open 1E2CD5 sets +2;
      * Resume 1E2BDA clears it. Engine mode 431610 is zero while driving.
      * Check both on each input poll so menu arrows work immediately when
@@ -298,6 +350,9 @@ void sub_002203E5(void)
             isfinite(MEMF(body + 0xCC)) && isfinite(MEMF(body + 0xD0));
         InterlockedExchange(&keyboard_sampled, (LONG)GetTickCount());
         InterlockedExchange(&keyboard_active, active);
+#ifdef __ANDROID__
+        drive_note();
+#endif
         if (active) mm3_police_log_tick(body);
     }
     if (enabled) sample_car(g_ecx);
@@ -482,6 +537,17 @@ static void teleport_answer(const char *command, char *reply, size_t size)
 #endif
             snprintf(reply, size, "{\"result\":\"started\"}");
         } else snprintf(reply, size, "{\"result\":\"no game thread yet\"}");
+#ifdef __ANDROID__
+    } else if (strncmp(command, "pad ", 4) == 0) {
+        /* The on-screen controller held in a state until the next one: buttons (hex, XInput's bits), the two
+         * triggers, the left stick. For timed test drives of a developer's build. */
+        extern void xbox_InputSetTouchPad(int buttons, int lt, int rt, int lx, int ly, int rx, int ry);
+        unsigned buttons = 0;
+        int lt = 0, rt = 0, lx = 0, ly = 0;
+        int got = sscanf(command + 4, "%x %d %d %d %d", &buttons, &lt, &rt, &lx, &ly);
+        if (got >= 1) xbox_InputSetTouchPad((int)buttons, lt, rt, lx, ly, 0, 0);
+        snprintf(reply, size, "{\"result\":\"%s\",\"driving\":%d}", got >= 1 ? "set" : "bad", mm3_touch_driving());
+#endif
     } else if (strcmp(command, "cars") == 0) {
         uint32_t primary = primary_player();
         size_t n = (size_t)snprintf(reply, size, "{\"cars\":[");

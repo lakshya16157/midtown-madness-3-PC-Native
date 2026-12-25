@@ -9,6 +9,7 @@
 #include <windows.h>
 #include "recomp_types.h"
 #include "mm3_light_queue.h"
+#include "mm3_light_jobs.h"
 
 /* Diagnostic watch on the native volume builder (0x13068: the record in EAX;
  * argument 2 the output polygon of 0x40-byte screen vertices, 8 the camera's
@@ -360,6 +361,7 @@ void sub_00013068(void)
 {
     uint32_t record = g_eax, args = g_esp, output = 0, plane = 0, offset = 0, matrix_a = 0, matrix_b = 0;
     int watch = light_watch_enabled();
+    if (!watch && mm3_light_jobs_build()) return;
     if (watch && watch_address(args, 52)) {
         output = MEM32(args + 8);
         plane = MEM32(args + 32);

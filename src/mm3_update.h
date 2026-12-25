@@ -9,10 +9,13 @@
  * Setup.exe's own button (installer/installer.py) follows the same rules:
  * pre-releases are skipped, the files must come from this repository's
  * release downloads, and the download must match the release's published
- * SHA-256 (MM3-Setup.exe.sha256: "<hex>  MM3-Setup.exe"). */
-#define MM3_UPDATE_API "https://api.github.com/repos/lakshya16157/midtown-madness-3-PC-Native/releases/latest"
-#define MM3_UPDATE_TRUSTED_PREFIX "https://github.com/lakshya16157/midtown-madness-3-PC-Native/releases/download/"
-#define MM3_UPDATE_PAGE "https://github.com/lakshya16157/midtown-madness-3-PC-Native/releases/latest"
+ * SHA-256 (MM3-Setup.exe.sha256: "<hex>  MM3-Setup.exe").
+ * The project is asked for by its number, which stays when it is renamed: GitHub's
+ * answer then names downloads under the new name, so only the owner is checked
+ * (up to 2.8.11 the name was too, and a rename would have ended the updates). */
+#define MM3_UPDATE_API "https://api.github.com/repositories/1413789897/releases/latest"
+#define MM3_UPDATE_TRUSTED_PREFIX "https://github.com/lakshya16157/"
+#define MM3_UPDATE_PAGE "https://github.com/lakshya16157/midtown-madness-3-native/releases/latest"
 
 typedef struct MM3Update {
     char version[32];       /* "2.1", the release tag without its v */
@@ -44,7 +47,7 @@ int mm3_update_check(const char *api_url, const char *current, const char *trust
  * to `max` entries of `list`; pre-releases are included and marked. Returns the
  * count (0 when there is none), or -1 with a message when the list cannot be used.
  * The file for a chosen entry goes through mm3_update_download as usual. */
-#define MM3_UPDATE_LIST_API "https://api.github.com/repos/lakshya16157/midtown-madness-3-PC-Native/releases?per_page=30"
+#define MM3_UPDATE_LIST_API "https://api.github.com/repositories/1413789897/releases?per_page=30"
 int mm3_update_parse_list(const char *json, const char *current, const char *trusted_prefix,
                           MM3Update *list, int max, char *message, size_t message_size);
 int mm3_update_list(const char *api_url, const char *current, const char *trusted_prefix,

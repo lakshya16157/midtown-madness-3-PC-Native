@@ -133,6 +133,7 @@ static int draw(const NvHostTarget *target, void *user)
     if (!init(device)) return 0;
     c.band[0] *= target->depth_bits == 16 ? 65536.f : 16777216.f;
     if (!isfinite(c.band[0])) return 0;
+    c.band[3] = target->reciprocal ? 1.f / 16777215.f : 0.f;
     if (!(map = SDL_MapGPUTransferBuffer(device, s_tb, true))) return 0;
     SDL_LockSpinlock(&s_lock);
     if (s_ring[slot].seq == job->seq) {

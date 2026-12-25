@@ -1,3 +1,13 @@
+## 2.9.0
+- Much faster: the recompiled game code itself runs about a third quicker. In a pair of test races on one laptop (DirectX 11, limit 120) it went from about 68 to 111 frames per second.
+- Fixed: short freezes while driving, because the game waited for the drive. An SSD that saves power takes about 25 ms to wake up, and the game stood still each time it read a piece of music, speech or city. Its files are now read into memory in the background.
+- Fixed: freezes because the graphics card waited for Windows to take the last picture (DirectX 11, VSync off). A picture the screen has no room for is left out instead.
+- Fixed: more than a minute without a window at the first start with DirectX 11. The game compiled shaders that it already had inside.
+- Fixed: freeing a sound could hold up the game for some milliseconds.
+- Linux: closing the launcher or the game no longer hangs.
+- New: Midtown Madness 3 also runs on Android phones and tablets. See the project's page.
+- The project moved to github.com/lakshya16157/midtown-madness-3-native. Check for updates finds it by itself.
+
 ## 2.8.9
 - Photo mode (issue #59): F2 now stops the race at the very next frame and lets it go at full speed at once. Before, the race slowed down into the hold and sped up out of it over half a second.
 - Fixed: F4 did not hide the HUD at 4:3, with either renderer. It hides the minimap, speedometer and the rest at every aspect ratio now.

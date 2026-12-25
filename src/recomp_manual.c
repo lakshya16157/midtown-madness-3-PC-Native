@@ -1226,8 +1226,47 @@ static uint32_t kick_ring_lag(uint32_t device, uint32_t current, uint32_t consum
            (limit - consumed) + (current - start) : 0xFFFFFFFFu;
 }
 
+#ifndef _WIN32
+#include <time.h>
+/* What the title's drawing thread did when it sent nothing for longer than a frame may take: worked, read
+ * files, or waited (for the GPU, another thread, or its turn on a processor). */
+static int64_t s_gap_wall, s_gap_cpu, s_gap_read;
+static int64_t gap_clock(clockid_t id)
+{
+    struct timespec ts;
+    clock_gettime(id, &ts);
+    return ts.tv_sec * 1000000000ll + ts.tv_nsec;
+}
+static void mm3_gap_begin(void)
+{
+    extern int64_t xbox_FileReadNs(void);
+    static unsigned told;
+    static int64_t minute;
+    int64_t now = gap_clock(CLOCK_MONOTONIC), wall = now - s_gap_wall, cpu, reading;
+    if (!s_gap_wall || wall < 28000000 || wall > 1000000000) return;
+    if (now - minute > 60000000000ll) { minute = now; told = 0; }      /* menus at 30 fps had used up all lines before a race */
+    if (told >= (wall > 40000000 ? 200u : 60u)) return;
+    told++;
+    cpu = gap_clock(CLOCK_THREAD_CPUTIME_ID) - s_gap_cpu;
+    reading = xbox_FileReadNs() - s_gap_read;
+    fprintf(stderr, "[MM3_GAP] the game sent nothing for %.1f ms: %.1f working, %.1f reading files, %.1f waiting\n",
+            wall / 1e6, cpu / 1e6, reading / 1e6, wall - cpu - reading > 0 ? (wall - cpu - reading) / 1e6 : 0.0);
+}
+static void mm3_gap_end(void)
+{
+    extern int64_t xbox_FileReadNs(void);
+    s_gap_wall = gap_clock(CLOCK_MONOTONIC);
+    s_gap_cpu = gap_clock(CLOCK_THREAD_CPUTIME_ID);
+    s_gap_read = xbox_FileReadNs();
+}
+#else
+static void mm3_gap_begin(void) {}
+static void mm3_gap_end(void) {}
+#endif
+
 void sub_00344AB0(void)
 {
+    if (s_kick_stats) mm3_gap_begin();
     {   /* D3D's kick runs on the game's render thread: the one spike
          * reports sample (RECOMP_SPIKE_CAPTURE). */
         extern void recomp_sampler_watch_current_thread(void);
@@ -1268,6 +1307,6 @@ void sub_00344AB0(void)
             begin = end;
         }
     }
-    if (s_kick_stats) mm3_kick_report(begin.QuadPart);
+    if (s_kick_stats) { mm3_kick_report(begin.QuadPart); mm3_gap_end(); }
     g_esp += 4;
 }

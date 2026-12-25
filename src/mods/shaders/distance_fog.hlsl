@@ -26,6 +26,9 @@ float4 fog_ps(float4 p : SV_Position) : SV_Target {
 #else
   float z = Depth.Load(int3(int2(p.xy), 0));
 #endif
+#ifdef SDLGPU
+  if (colour.a < 0 || colour.a > 1.5) z = min(1.0, (1.0 / 16777215.0) / max(z, 1e-9));   /* a depth buffer of 1 / w */
+#endif
   if (colour.a > 0) {
     float a = z >= 0.99999 ? 1 : 0;
     if (sky.w > 0) {

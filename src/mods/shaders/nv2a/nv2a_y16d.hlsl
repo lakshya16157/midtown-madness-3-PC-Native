@@ -29,6 +29,7 @@ float4 y16d_ps(float4 p : SV_Position) : SV_Target {
 #else
   float d = Y16Z.Load(int3(zx, q.y, 0));
 #endif
+  if (ccol.w > 0) d = (1.0 / 16777215.0) / max(d, 1e-9);     /* a depth buffer of 1 / w */
   uint word = (uint)round(saturate(d) * 16777215.0) >> 8;
   return float4(1, (word >> 8) / 255.0, (word & 255u) / 255.0, 1);
 }

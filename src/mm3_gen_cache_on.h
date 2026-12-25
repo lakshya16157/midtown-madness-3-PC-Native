@@ -2,6 +2,9 @@
  * through the locals RECOMP_GEN_PROLOGUE declares (src/mm3_recomp_types.h).
  * The build includes mm3_gen_cache_off.h before a function it leaves without
  * the prologue and this file again after it. */
+#ifdef RECOMP_GUEST_SLOT
+#include "recomp_guest_unname.h"
+#endif
 #define g_eax (*recomp_p_g_eax)
 #define g_ecx (*recomp_p_g_ecx)
 #define g_edx (*recomp_p_g_edx)

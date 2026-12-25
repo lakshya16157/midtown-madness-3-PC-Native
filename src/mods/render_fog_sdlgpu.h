@@ -72,8 +72,11 @@ fail:
     fog_sampler = NULL; fog_vs = fog_ps = NULL;
     return 0;
 }
-static int mm3_fog_draw(const NvHostTarget *target,const float input[12],int mask)
+static int mm3_fog_draw(const NvHostTarget *target,const float given[12],int mask)
 {
+    float input[12];
+    memcpy(input,given,sizeof input);
+    if (target->reciprocal) input[7] = input[7] > 0 ? 2.f : -1.f;
     SDL_GPUDevice *device = target->device;
     SDL_GPUCommandBuffer *commands = target->context;
     if (!fog_init(device)) return 0;
@@ -91,7 +94,7 @@ static int mm3_fog_draw(const NvHostTarget *target,const float input[12],int mas
     SDL_PushGPUFragmentUniformData(commands,0,input,12*sizeof(float));
     SDL_DrawGPUPrimitives(pass,3,1,0,0);
     if (mask) {
-        float params[12]; memcpy(params,input,sizeof params); params[7] = 1;
+        float params[12]; memcpy(params,input,sizeof params); params[7] = target->reciprocal ? 2.f : 1.f;
         SDL_BindGPUGraphicsPipeline(pass,fog_pipe[1]);
         SDL_PushGPUFragmentUniformData(commands,0,params,sizeof params);
         SDL_DrawGPUPrimitives(pass,3,1,0,0);

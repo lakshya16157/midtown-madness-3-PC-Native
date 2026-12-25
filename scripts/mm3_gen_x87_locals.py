@@ -54,6 +54,22 @@ PURE = re.compile(r"(?:sub_[0-9A-F]{8}(?:_original)?|fp_\w+|st|RECOMP_\w+|S?MEM\
                   r"memcpy|memset|fabsf?|sqrtf?|sin|cos|tan|atan2|log2|exp2|ldexp|fmod|floor|ceil|copysign|"
                   r"recomp_fist|recomp_frndint|recomp_fxam|if|while|for|switch|sizeof|return)")
 
+# Helpers that set the condition codes themselves, in the register file.
+STATUS_HELPER = re.compile(r"\b(recomp_fp_trig_in_range|recomp_fprem)\(")
+# For mm3_gen_fast.py: helpers that touch no guest register ...
+FAST_PURE = re.compile(PURE.pattern[:-1] + r"|recomp_x87_\w+|recomp_fp_trig_in_range|recomp_cvt_\w+|recomp_f80_\w+|"
+                       r"recomp_fscale|recomp_fprem\w*|recomp_rsqrtss|recomp_rcpss|recomp_pushfd|recomp_popfd|"
+                       r"xbox_ReadTimeStampCounter|xbox_Cpuid|xbox_PortIn|xbox_PortOut|isfinite|isnan|expm1|log1p|log)")
+# ... and with the host calls it writes the state back around.
+FAST_HOSTED = re.compile(FAST_PURE.pattern[:-1] + r"|mm3_\w+|xbox_\w+)")
+
+
+def configure_fast():
+    """Every function that uses the x87 at all, also beside host calls."""
+    global PURE, FP_MIN
+    PURE, FP_MIN = FAST_HOSTED, 1
+
+
 ENTER = "    RECOMP_X87_ENTER\n"
 REDEFINE = ("#undef g_fp_top\n#define g_fp_top RECOMP_X87_LOCAL_STATE_ONLY\n"
             "#undef g_fp_stack\n#define g_fp_stack RECOMP_X87_LOCAL_STATE_ONLY\n"
@@ -90,6 +106,7 @@ def transform(head, body):
         body = body.replace(old, new)
     body = STACK_INDEX.sub(lambda m: f"x87_slot[(x87_rel + {m.group(1)}) & 7]", body)
     body = body.replace("g_fp_stack[g_fp_top]", "x87_slot[x87_rel]")
+    body = STATUS_HELPER.sub(r"RECOMP_X87_WITH_CC(\1, ", body)
     body = body.replace(STATUS_TOP, "(((x87_base + x87_rel) & 7u) << 11)")
     if "g_fp_top" in body or "g_fp_stack" in body:
         return None

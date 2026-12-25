@@ -19,6 +19,7 @@ PS_TEX(Texture2D<float>, Depth, 0);
 PS_SAMP(DepthS, 0);
 float4 tris_ps(VO i) : SV_Target {
   float z = Depth.Load(int3(int2(i.pos.xy), 0));
+  if (band.w > 0) z = min(1.0, band.w / max(z, 1e-9));     /* a depth buffer of 1 / w */
   float4 c = i.c;
   if (z < 0.99999) c.a *= saturate((z * band.x - i.z + band.y) * band.z);
   if (c.a <= 0.002) discard;

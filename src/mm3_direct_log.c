@@ -290,7 +290,8 @@ void mm3_direct_launch_log(void)
     if (dup2(fd, STDERR_FILENO) < 0) { close(fd); return; }
     close(fd);
     default_setting("RECOMP_D3D_PROFILE", "1");
-    if (sysconf(_SC_NPROCESSORS_ONLN) > 4) default_setting("RECOMP_HITCH_TRACE", "1");   /* see the Windows note */
+    /* See the Windows note; "light" times stretches of packets, not each one. */
+    if (sysconf(_SC_NPROCESSORS_ONLN) > 4) default_setting("RECOMP_HITCH_TRACE", "light");
     default_setting("RECOMP_FRAME_CSV", csv);
     default_setting("RECOMP_SDLGPU_SPEC", "log");
     if (!getcwd(cwd, sizeof cwd)) strcpy(cwd, ".");
@@ -398,12 +399,126 @@ static long hottest_millidegrees(void)
     return best;
 }
 
+/* ---- what the game itself uses ([MM3_USE], after each [MM3_SYS] line) ----
+ * Android hides the machine's load, temperatures and battery files from apps, but not a process's own
+ * numbers. Cores: processor time of the last 10 s, by thread (2.00 = two cores busy all the time).
+ * Memory: anonymous is the game's own; shared holds the console's RAM, counted once for each of its
+ * views, so it is less in truth; file is code and data that can be dropped and read again. */
+#include <dirent.h>
+#ifdef __ANDROID__
+#include <dlfcn.h>
+#include <SDL3/SDL_power.h>
+#endif
+typedef struct { int tid; unsigned long long ticks; } UseThread;
+enum { USE_THREADS = 256, USE_SHOWN = 7 };
+
+static int thread_ticks(const char *tid, char *name, size_t size, unsigned long long *ticks)
+{
+    char path[64], text[512], *open, *close;
+    unsigned long long user, system;
+    snprintf(path, sizeof path, "/proc/self/task/%.16s/stat", tid);
+    if (!read_text(path, text, sizeof text)) return 0;
+    open = strchr(text, '(');                       /* the name may hold spaces and brackets */
+    close = strrchr(text, ')');
+    if (!open || !close || close < open) return 0;
+    if (sscanf(close + 1, " %*c %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %llu %llu", &user, &system) != 2) return 0;
+    *close = 0;
+    snprintf(name, size, "%s", open + 1);
+    *ticks = user + system;
+    return 1;
+}
+
+static long status_mb(const char *status, const char *key)
+{
+    const char *at = strstr(status, key);
+    return at ? strtol(at + strlen(key), NULL, 10) / 1024 : -1;
+}
+
+static void use_report(void)
+{
+    static UseThread before[USE_THREADS];
+    static int before_n;
+    static struct timespec wall0, cpu0;
+    UseThread now[USE_THREADS];
+    struct { char name[24]; double cores; } top[USE_SHOWN + 1];
+    struct timespec wall1, cpu1;
+    double seconds, hertz = (double)sysconf(_SC_CLK_TCK);
+    char status[4096], heat[64] = "", power[48] = "";
+    int n = 0, shown = 0, i, j, first = !wall0.tv_sec;
+    DIR *dir = opendir("/proc/self/task");
+    struct dirent *entry;
+    clock_gettime(CLOCK_MONOTONIC_RAW, &wall1);       /* not slewed by time setting */
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &cpu1);
+    seconds = (double)(wall1.tv_sec - wall0.tv_sec) + (double)(wall1.tv_nsec - wall0.tv_nsec) * 1e-9;
+    while (dir && n < USE_THREADS && (entry = readdir(dir)) != NULL) {
+        char name[24];
+        unsigned long long ticks, old = 0;
+        double cores;
+        if (entry->d_name[0] == '.' || !thread_ticks(entry->d_name, name, sizeof name, &ticks)) continue;
+        now[n].tid = atoi(entry->d_name);
+        now[n].ticks = ticks;
+        for (i = 0; i < before_n; i++)
+            if (before[i].tid == now[n].tid) { old = before[i].ticks; break; }
+        n++;
+        cores = ticks > old && seconds > 0 ? (double)(ticks - old) / hertz / seconds : 0;
+        if (first || cores < 0.01) continue;
+        for (i = shown; i > 0 && top[i - 1].cores < cores; i--) top[i] = top[i - 1];
+        if (i == USE_SHOWN) continue;
+        memcpy(top[i].name, name, sizeof name);
+        top[i].cores = cores;
+        if (shown < USE_SHOWN) shown++;
+    }
+    if (dir) closedir(dir);
+    if (!first) {
+        char list[USE_SHOWN * 40];
+        size_t used = 0;
+        list[0] = 0;
+        for (j = 0; j < shown; j++)
+            used += (size_t)snprintf(list + used, sizeof list - used, "%s%s %.2f", j ? ", " : "", top[j].name, top[j].cores);
+        if (!read_text("/proc/self/status", status, sizeof status)) status[0] = 0;
+#ifdef __ANDROID__
+        {
+            /* API 30 and 31: asked for by name, the library is part of every Android. */
+            static int (*heat_now)(void *);
+            static float (*heat_room)(void *, int);
+            static void *manager;
+            static int asked;
+            int percent = -1;
+            SDL_PowerState state = SDL_GetPowerInfo(NULL, &percent);
+            if (!asked) {
+                void *lib = dlopen("libandroid.so", RTLD_NOW);
+                void *(*acquire)(void) = lib ? (void *(*)(void))dlsym(lib, "AThermal_acquireManager") : NULL;
+                asked = 1;
+                if (acquire) {
+                    manager = acquire();
+                    heat_now = (int (*)(void *))dlsym(lib, "AThermal_getCurrentThermalStatus");
+                    heat_room = (float (*)(void *, int))dlsym(lib, "AThermal_getThermalHeadroom");
+                }
+            }
+            if (manager && heat_now)
+                snprintf(heat, sizeof heat, " | heat status %d of 6, %.2f of the limit", heat_now(manager),
+                         heat_room ? (double)heat_room(manager, 0) : -1.0);
+            snprintf(power, sizeof power, " | battery %d%%%s", percent, state == SDL_POWERSTATE_ON_BATTERY ? "" : ", plugged in");
+        }
+#endif
+        fprintf(stderr, "[MM3_USE] %.2f cores: %s | memory: own %ld MB, shared views %ld, files %ld, swapped %ld%s%s\n",
+                ((double)(cpu1.tv_sec - cpu0.tv_sec) + (double)(cpu1.tv_nsec - cpu0.tv_nsec) * 1e-9) / seconds, list,
+                status_mb(status, "RssAnon:"), status_mb(status, "RssShmem:"), status_mb(status, "RssFile:"),
+                status_mb(status, "VmSwap:"), heat, power);
+    }
+    memcpy(before, now, (size_t)n * sizeof *now);
+    before_n = n;
+    wall0 = wall1;
+    cpu0 = cpu1;
+}
+
 static void *sys_watch(void *unused)
 {
     unsigned long long busy0, total0, busy1, total1;
     (void)unused;
     sys_describe();
     cpu_times(&busy0, &total0);
+    use_report();                                   /* the numbers to count from */
     for (;;) {
         char cap[32] = "", status[32] = "", mem[64] = "", line[256];
         long freq_sum = 0, freq_min = 0, freq_max = 0, rss_pages = 0, free_kb = -1;
@@ -438,6 +553,7 @@ static void *sys_watch(void *unused)
                 total1 > total0 ? 100.0 * (double)(busy1 - busy0) / (double)(total1 - total0) : 0.0,
                 freq_min / 1000, freq_max / 1000, seen ? freq_sum / seen / 1000 : 0, gpu_clock_mhz(),
                 hottest_millidegrees() / 1000, cap[0] ? cap : "-", status[0] ? status : "-", mem);
+        use_report();
         fflush(stderr);
         busy0 = busy1;
         total0 = total1;

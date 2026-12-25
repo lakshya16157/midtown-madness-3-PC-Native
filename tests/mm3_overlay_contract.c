@@ -20,6 +20,8 @@ int mm3_map_texture_role(uint32_t address) {
 const uint32_t (*nv2a_vsh_program(uint32_t *start, uint32_t *version))[4] { (void)start; (void)version; return NULL; }
 const float (*nv2a_vsh_constants(uint32_t *version))[4] { (void)version; return NULL; }
 
+float nv2a_d3d_display_aspect(void) { return 1.6f; }
+
 #include "../src/mods/widescreen_hud.c"
 
 static int16_t packed_uv[64][8];

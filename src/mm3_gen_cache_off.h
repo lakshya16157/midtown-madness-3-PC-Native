@@ -35,3 +35,6 @@
 #undef g_fp_stack
 #undef RECOMP_MEM_BASE
 #define RECOMP_MEM_BASE g_xbox_mem_offset
+#ifdef RECOMP_GUEST_SLOT
+#include "recomp_guest_names.h"
+#endif

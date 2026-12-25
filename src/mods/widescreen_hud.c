@@ -1,6 +1,7 @@
 #include "render_policy.h"
 #include "platform/xbox_winnt.h"
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "nv2a_d3d11.h"
@@ -189,8 +190,40 @@ static int hud_split(const float (*pos)[4], uint32_t nv, const uint32_t *idx, ui
     return moved;
 }
 
+/* Menus keep the title's 4:3 shape. Outside a race, and on a menu with its own
+ * background reached from one, the whole picture is shown that way; the pause
+ * and results menus lie over the wide world, so there place_2d narrows the
+ * menu alone and mm3_menu_squeeze says by how much, for taps. One frame with a
+ * full-screen image in a race is not taken for a menu, two in a row are. */
+static volatile LONG s_menu_frames;
+static volatile LONG s_menu_over_world;
+static void menu_shape(void)
+{
+#ifdef __ANDROID__      /* the PC version keeps its own menu layout */
+    static int background;
+    int race = InterlockedCompareExchange(&s_edge_hud, 0, 0) != 0;
+    /* The menus after a race: neither the world's picture nor the map in the
+     * frame. (Their background is several images, not one full-screen one:
+     * looked for alone, it filled the width while the items were narrow.) */
+    background = race && (s_frame_bg_tex || (!s_frame_world && !s_hud_seen)) ? background + 1 : 0;
+    int menu = mm3_mod_on(MM3_MOD_WIDESCREEN) && (!race || background >= 2);
+    InterlockedExchange(&s_menu_frames, menu);
+    InterlockedExchange(&s_menu_over_world, !menu && race && (mm3_pause_ui_active() || !s_hud_seen));
+    nv2a_d3d_set_menu_picture(menu);
+#endif
+}
+
+float mm3_menu_squeeze(void)
+{
+    float aspect = nv2a_d3d_display_aspect();
+    if (!InterlockedCompareExchange(&s_menu_over_world, 0, 0) || !mm3_mod_on(MM3_MOD_WIDESCREEN) || aspect <= 4.0f / 3.0f)
+        return 1.0f;
+    return 4.0f / 3.0f / aspect;
+}
+
 static void frame(void)
 {
+    menu_shape();
     s_frame_bg_tex = 0;
     s_frame_world = 0;
     s_frame_tag_window = 1;
@@ -199,7 +232,31 @@ static void frame(void)
     InterlockedExchange(&s_frame_map_valid, 0);
 }
 
+static int place_2d(const NvOverlayDraw *d, float *dx, float *squeeze, float *shift);
+/* MM3_PLACE_TRACE=<file>: while the file exists, lists each 2D draw's bounds and where it is put. */
 static int place(const NvOverlayDraw *d, float *dx, float *squeeze, float *shift)
+{
+    static const char *path;
+    static int init, left;
+    static uint32_t look;
+    int r;
+    if (!init) { init = 1; path = getenv("MM3_PLACE_TRACE"); }
+    if (!path) return place_2d(d, dx, squeeze, shift);
+    if (left <= 0 && (look++ & 15) == 0) {
+        FILE *f = fopen(path, "r");
+        if (f) { fclose(f); remove(path); left = 120; }
+    }
+    r = place_2d(d, dx, squeeze, shift);
+    if (left > 0) {
+        --left;
+        fprintf(stderr, "[PLACE] %g,%g-%g,%g of %gx%g tex %08X/%d wide %d | edge %d bg %08X world %d map %d/%d | squeeze %g shift %g dx %d\n",
+                d->x0, d->y0, d->x1, d->y1, d->gw, d->gh, d->tex, d->textured, d->reads_wide, (int)s_edge_hud,
+                s_frame_bg_tex, s_frame_world, s_hud_prev, s_hud_seen, *squeeze, *shift, r);
+    }
+    return r;
+}
+
+static int place_2d(const NvOverlayDraw *d, float *dx, float *squeeze, float *shift)
 {
     float xlo = d->x0, xhi = d->x1, ylo = d->y0, yhi = d->y1;
     float narrow = d->narrow, gw = d->gw;

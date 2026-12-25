@@ -63,6 +63,8 @@ def transform(text, x87_locals=False, gpr_locals=False):
 
 def main():
     source, target = Path(sys.argv[1]), Path(sys.argv[2])
+    if "--fast" in sys.argv[3:]:             # scripts/mm3_gen_fast.py runs next
+        mm3_gen_x87_locals.configure_fast()
     with open(source, encoding="utf-8", errors="surrogateescape", newline="") as f:
         raw = f.read()
     # Keep the file's own line endings (the generated chunks are CRLF).

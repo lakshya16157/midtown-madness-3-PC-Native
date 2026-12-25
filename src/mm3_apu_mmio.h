@@ -7,6 +7,9 @@
 uint32_t mm3_apu_mmio_read32(uint32_t address);
 void mm3_apu_mmio_write32(uint32_t address, uint32_t value);
 
+/* Title threads take the sound chip's interrupt themselves where they wait for it (mm3_sound_wait.c). */
+int mm3_sound_wait_on(void);
+
 /* Diagnostic comparison control. Switching paths retains the same device
  * handlers and in-flight voice state; it never resets or flushes audio. */
 int mm3_apu_mmio_set_enabled(int enabled);

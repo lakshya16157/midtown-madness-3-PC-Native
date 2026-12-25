@@ -76,6 +76,10 @@ uint32_t mm3_apu_mmio_read32(uint32_t address)
         fenv_t saved_fp;
         int have_fp = feholdexcept(&saved_fp) == 0;
         value = (uint32_t)mcpx_apu_mmio_read(g_apu_state, address - 0xFE800000u, 4);
+        /* Commands that wait behind a finished voice nobody has taken out yet: DirectSound asks for room in a loop,
+         * and the sound thread waited up to 4 ms for this very loop to end. */
+        if (address == 0xFE820010u && value < 0x80u && mm3_sound_wait_on() && mcpx_apu_take_interrupt(g_apu_state))
+            value = (uint32_t)mcpx_apu_mmio_read(g_apu_state, address - 0xFE800000u, 4);
         if (have_fp) fesetenv(&saved_fp);
     } else {
         value = *(volatile uint32_t *)((uintptr_t)g_xbox_mem_offset + address);

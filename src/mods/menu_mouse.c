@@ -39,6 +39,11 @@ extern void sub_00104F7B_original(void);
 extern void sub_0010514E_original(void);
 extern void sub_0010553A_original(void);
 extern int xbox_FramebufferMouse(float *x, float *y);
+#if defined(XBOXRECOMP_SDL3)
+extern int xbox_FramebufferMouseHovers(void);
+#else
+#define xbox_FramebufferMouseHovers() 1
+#endif
 extern void xbox_InputSetMenuClickHandler(int (*click)(float, float));
 static int trace_native(void);
 static int enabled(void);
@@ -279,12 +284,19 @@ void sub_0010514E(void)
 }
 
 
+#ifdef XBOXRECOMP_SDL3
+extern float mm3_menu_squeeze(void);     /* widescreen_hud.c: a 4:3 menu over the wide world */
+#else
+static float mm3_menu_squeeze(void) { return 1.0f; }
+#endif
+
 static int menu_point(uint32_t root, float *x, float *y)
 {
     float present[4];
     nv2a_d3d_get_present_rect(present);
     if (!isfinite(*x) || !isfinite(*y) || !(present[2] > 0) || !(present[3] > 0)) return 0;
     *x = (*x-present[0])/present[2]; *y = (*y-present[1])/present[3];
+    *x = 0.5f + (*x-0.5f)/mm3_menu_squeeze();
     if (!(*x >= 0 && *x <= 1 && *y >= 0 && *y <= 1)) return 0;
     *x = MEMF(root+4) + *x*MEMF(root+12);
     *y = MEMF(root+8) + *y*MEMF(root+16);
@@ -319,9 +331,10 @@ void sub_0010DDC0(void)
         float present[4], rw = MEMF(next.context+12), rh = MEMF(next.context+16);
         nv2a_d3d_get_present_rect(present);
         if (rw > 0 && rh > 0 && present[2] > 0 && present[3] > 0) {
-            CursorPrompt p = {present[0]+(next.x-MEMF(next.context+4))/rw*present[2],
+            float narrow = mm3_menu_squeeze();
+            CursorPrompt p = {present[0]+(0.5f+((next.x-MEMF(next.context+4))/rw-0.5f)*narrow)*present[2],
                 present[1]+(next.y-MEMF(next.context+8))/rh*present[3],
-                next.w/rw*present[2], next.h/rh*present[3], next.tick};
+                next.w/rw*narrow*present[2], next.h/rh*present[3], next.tick};
             AcquireSRWLockExclusive(&cursor_lock);
             if (cursor_help_node != next.node) {
                 memset(cursor_prompts, 0, sizeof cursor_prompts);
@@ -433,6 +446,81 @@ static int call_virtual(uint32_t object, unsigned slot)
     return 1;
 }
 
+/* A context's focus is a point, and the menu's items slide into place: a point put on an item that is
+ * still moving is soon beside it, with no item lit and nothing for A to press. The item chosen here is
+ * therefore remembered, and its point goes with it until the title moves the focus itself. */
+static struct { uint32_t root, context, node; float x, y; } chosen;
+
+static int focus_tab(const MenuTab *tab)
+{
+    float fx = tab->x + tab->w * 0.5f, fy = tab->y + tab->h * 0.5f;
+    xbox_guest_state s;
+    int applied;
+    xbox_guest_state_save(&s);
+    g_esp = s.esp - 0x100;
+    g_esp -= 4; MEMF(g_esp) = fy;
+    g_esp -= 4; MEMF(g_esp) = fx;
+    applied = call_virtual(tab->context, 0x54);
+    xbox_guest_state_restore(&s, s.eax);
+    return applied;
+}
+
+static void choose_tab(uint32_t root, const MenuTab *tab)
+{
+    chosen.root = root; chosen.context = tab->context; chosen.node = tab->node;
+    chosen.x = MEMF(tab->context+0x34); chosen.y = MEMF(tab->context+0x38);
+}
+
+static void follow_chosen(const MenuLayout *frame)
+{
+    if (!chosen.node) return;
+    if (chosen.root == frame->root) for (unsigned i = 0; i < frame->count && i < 64; ++i) {
+        const MenuTab *tab = &frame->tabs[i];
+        float fx = tab->x + tab->w * 0.5f, fy = tab->y + tab->h * 0.5f;
+        if (tab->context != chosen.context || tab->node != chosen.node) continue;
+        if (MEMF(tab->context+0x34) != chosen.x || MEMF(tab->context+0x38) != chosen.y) break;   /* the title moved it */
+        if (!(tab->w > 0 && tab->h > 0) || !isfinite(fx) || !isfinite(fy)) return;
+        if (fx != chosen.x || fy != chosen.y) {
+            focus_tab(tab);
+            choose_tab(frame->root, tab);
+        }
+        return;
+    }
+    chosen.node = 0;
+}
+
+/* A context keeps its focus point from one page to the next, and the title's test for "the point is on
+ * this item" (0007DBFE) takes in both edges. A page with one centred item (profile selection, every
+ * notice) leaves the point at 320,240; in the main menu that is the line between Graphics Settings and
+ * Profiles, so both light up and the help text is that of the wrong one. The title itself only ever puts
+ * the point on the middle of an item: a point on the line between two was never placed on this page, and
+ * goes to the page's first item, the one the title starts its pages on. */
+static void place_focus(const MenuLayout *frame)
+{
+    if (frame->keyboard_node || frame->count > 64) return;
+    for (unsigned i = 0; i < frame->count; ++i) {
+        const uint32_t context = frame->tabs[i].context;
+        const float fx = MEMF(context+0x34), fy = MEMF(context+0x38);
+        const MenuTab *first = NULL;
+        unsigned within = 0, touching = 0, seen = 0;
+        for (unsigned j = 0; j < i; ++j) seen |= frame->tabs[j].context == context;
+        if (seen) continue;
+        for (unsigned j = i; j < frame->count; ++j) {
+            const MenuTab *t = &frame->tabs[j];
+            if (t->context != context || !(t->w > 0 && t->h > 0) || !isfinite(t->x) || !isfinite(t->y)) continue;
+            within += fx > t->x && fx < t->x+t->w && fy > t->y && fy < t->y+t->h;
+            touching += fx >= t->x && fx <= t->x+t->w && fy >= t->y && fy <= t->y+t->h;
+            if (!first || t->y < first->y || (t->y == first->y && t->x < first->x)) first = t;
+        }
+        if (within || touching < 2) continue;
+        if (trace_native())
+            fprintf(stderr, "[MENU_NATIVE_PLACE] root=%08X context=%08X point=%g,%g lay between %u items; now node=%08X\n",
+                    frame->root, context, fx, fy, touching, first->node);
+        focus_tab(first);
+        choose_tab(frame->root, first);
+    }
+}
+
 static int pick_native(MenuLayout *frame, const MenuClick *click)
 {
     float x, y, best_area = INFINITY;
@@ -443,10 +531,16 @@ static int pick_native(MenuLayout *frame, const MenuClick *click)
     int changed_focus = 0;
     int moves = xbox_FramebufferMouse(&x, &y);
     if (frame->count > 64) return 0;
+    follow_chosen(frame);
+    place_focus(frame);
     int changed_layout = previous_layout.root != frame->root || previous_layout.count != frame->count ||
         previous_layout.car_node != frame->car_node || previous_layout.race_node != frame->race_node ||
         previous_layout.keyboard_node != frame->keyboard_node || previous_layout.color_node != frame->color_node ||
         memcmp(previous_layout.tabs, frame->tabs, frame->count*sizeof frame->tabs[0]);
+    /* After a tap the pointer stays where the finger was. Taken for a mouse at rest there, it chose the
+     * item under that place in every menu opened next, on each step of its sliding in, beside the item
+     * the menu itself starts on: two lit items, and the help text of the other one. */
+    if (!click && !xbox_FramebufferMouseHovers()) { last_moves = moves; return 0; }
     if (!click && moves == last_moves && !changed_layout) return 0;
     previous_layout = *frame;
     last_moves = moves;
@@ -546,6 +640,7 @@ static int pick_native(MenuLayout *frame, const MenuClick *click)
             g_esp -= 4; MEMF(g_esp) = fy;
             g_esp -= 4; MEMF(g_esp) = fx;
             int applied = call_virtual(hit->context, 0x54);
+            choose_tab(frame->root, hit);
             if (trace_native())
                 fprintf(stderr, "[MENU_NATIVE_PICK] root=%08X context=%08X node=%08X point=%g,%g focus=%g,%g applied=%d tick=%llu\n",
                         frame->root, hit->context, hit->node, x, y, fx, fy, applied, GetTickCount64());
@@ -648,19 +743,35 @@ static void advance_color(MenuLayout *frame)
     color_click.deadline = GetTickCount64()+250;
 }
 
+#ifdef __ANDROID__
+extern void mm3_menu_items_shown(unsigned count);
+static RECOMP_TLS unsigned items_seen;
+static void layout_original(void)
+{
+    unsigned before = items_seen;
+    sub_001C5935_original();
+    if (items_seen != before) mm3_menu_items_shown(items_seen - before);
+}
+#else
+#define layout_original sub_001C5935_original
+#endif
+
 void sub_001C5935(void)
 {
-    if (!enabled()) { sub_001C5935_original(); return; }
+    if (!enabled()) { layout_original(); return; }
     MenuLayout frame = {0};
     MenuLayout *parent = layout;
     frame.root = g_ecx;
     layout = &frame;
-    sub_001C5935_original();
+    layout_original();
     layout = parent;
 }
 
 void sub_000C2FA7(void)
 {
+#ifdef __ANDROID__
+    items_seen++;
+#endif
     if (layout) {
         uint32_t rect = MEM32(g_esp+12);
         unsigned i = layout->count++;
@@ -805,7 +916,7 @@ static int over_native_rect(uint32_t context, float x, float y, float w, float h
 {
     float mx, my;
     xbox_FramebufferMouse(&mx, &my);
-    return enabled() && w > 0 && h > 0 && menu_point(context, &mx, &my) &&
+    return enabled() && xbox_FramebufferMouseHovers() && w > 0 && h > 0 && menu_point(context, &mx, &my) &&
         mx >= x && mx < x+w && my >= y && my < y+h;
 }
 

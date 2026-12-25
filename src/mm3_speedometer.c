@@ -22,8 +22,10 @@ typedef union RecompMmx {
     int32_t d[2]; uint32_t ud[2]; uint64_t q;
 } RecompMmx;
 #endif
+#ifndef RECOMP_GUEST_SLOT
 extern RECOMP_TLS RecompMmx g_mm0, g_mm1, g_mm2, g_mm3;
 extern RECOMP_TLS RecompMmx g_mm4, g_mm5, g_mm6, g_mm7;
+#endif
 
 extern void sub_001C1585(void);
 

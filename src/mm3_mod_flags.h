@@ -1,5 +1,10 @@
 #ifndef MM3_MOD_FLAGS_H
 #define MM3_MOD_FLAGS_H
+#ifdef RECOMP_GUEST_SLOT
+#define RECOMP_FLAG_TLS          /* every thread finds the same answer */
+#else
+#define RECOMP_FLAG_TLS RECOMP_TLS
+#endif
 #include <stdlib.h>
 #include <string.h>
 /* The launcher publishes settings before guest threads start. Each thread
@@ -7,7 +12,7 @@
  * Include after recomp_types.h, which supplies RECOMP_TLS. */
 #define MM3_MOD_FLAG(function, environment, fallback) \
     static inline int function(void) { \
-        static RECOMP_TLS int cached = -1; \
+        static RECOMP_FLAG_TLS int cached = -1; \
         if (cached < 0) { \
             const char *v = getenv(environment); \
             cached = v && !strcmp(v, "0") ? 0 : v && !strcmp(v, "1") ? 1 : fallback; \

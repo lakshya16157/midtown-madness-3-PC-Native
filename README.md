@@ -1,11 +1,12 @@
 # Midtown Madness 3 recompilation
 
-**The recompile is done.** Midtown Madness 3, the 2003 Xbox racing game, is recompiled into a native PC
-program: it runs as a real Windows and Linux game, not in an emulator.
+**The recompile is done.** Midtown Madness 3, the 2003 Xbox racing game, is recompiled into a native
+program: it runs as a real Windows, Linux and Android game, not in an emulator.
 
 - **Native DirectX 11 and Vulkan.** Both renderers draw the game directly on your graphics card, and the Vulkan
   one runs as smoothly as DirectX 11. That is why it also **runs natively on Linux and the Steam Deck**, with no
   Wine or Proton needed.
+- **Native on Android** phones and tablets too, with touch controls or a Bluetooth controller.
 - Your screen's resolution and widescreen, up to 120 fps, controller or keyboard, two-player split screen,
   System Link, and optional mods.
 - You need your own copy of the Xbox game.
@@ -16,8 +17,9 @@ stays free.
 
 | Your system | Download |
 |---|---|
-| **Windows 10/11** | **[MM3-Setup.exe](https://github.com/lakshya16157/midtown-madness-3-PC-Native/releases/latest)** (under **Assets**) |
-| **Linux and Steam Deck** | **[MM3-Linux-x86_64.tar.gz](https://github.com/lakshya16157/midtown-madness-3-PC-Native/releases/latest)**, see [Linux and Steam Deck](#linux-and-steam-deck) |
+| **Windows 10/11** | **[MM3-Setup.exe](https://github.com/lakshya16157/midtown-madness-3-native/releases/latest)** (under **Assets**) |
+| **Linux and Steam Deck** | **[MM3-Linux-x86_64.tar.gz](https://github.com/lakshya16157/midtown-madness-3-native/releases/latest)**, see [Linux and Steam Deck](#linux-and-steam-deck) |
+| **Android 11 or newer** | **[MM3-Android-1.1.apk](https://github.com/lakshya16157/midtown-madness-3-native/releases/tag/android-v1.1)** (under **Assets**), see [Android](#android) |
 
 ## Install and play
 
@@ -273,7 +275,7 @@ players, is in [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md).
 The native build runs on the Vulkan renderer, the same one Windows can use, so it plays as smoothly as on
 Windows; this is the way to play on the Steam Deck.
 
-Download **`MM3-Linux-x86_64.tar.gz`** from the [latest release](https://github.com/lakshya16157/midtown-madness-3-PC-Native/releases),
+Download **`MM3-Linux-x86_64.tar.gz`** from the [latest release](https://github.com/lakshya16157/midtown-madness-3-native/releases),
 unpack it and run the installer. You need your own game image (`.iso`), Python 3.9 or newer
 (`python3-tk` for the window), a Vulkan graphics driver and about 10 GB of free space:
 
@@ -288,7 +290,7 @@ It installs to `~/Games/Midtown Madness 3`, adds a Desktop and applications-menu
 with glibc 2.35+, including the Steam Deck's SteamOS). Unlike Windows, the downloadable races' loading
 screens are not drawn (they keep the car picture), and Setup does not update itself: download the new
 tarball. Saves and settings are kept when you install again. Please report problems on the
-[issue page](https://github.com/lakshya16157/midtown-madness-3-PC-Native/issues).
+[issue page](https://github.com/lakshya16157/midtown-madness-3-native/issues).
 
 **Steam Deck tip:** Steam's own frame limit (Quick Access menu, Performance) caps every game. If the game stays
 at 40 fps whatever you choose in its settings, set that frame limit to **Off**.
@@ -313,6 +315,32 @@ The game brings its graphics shaders with it, so it does not depend on Wine's sh
 gave a white screen with sound before 2.3). The launcher, settings, saves and logs work the same as
 on Windows (`logs` in the install folder). Proton 7 and older are not supported.
 
+## Android
+
+A native app for 64-bit ARM phones and tablets, drawn with Vulkan. The app contains no game files: it installs the
+game from your own disc image.
+
+1. Copy your own disc image (`.iso`, European, USA or Japanese disc) to the phone or tablet.
+2. On the device, open the [Android release](https://github.com/lakshya16157/midtown-madness-3-native/releases?q=android&expanded=true), download the **`.apk`** under
+   **Assets** and open it. Android asks once to allow installing apps from your browser or file manager.
+3. Open **Midtown Madness 3**, tap **Choose the disc image** and pick the file. After a few minutes, tap **Play**.
+   You can delete the `.iso` afterwards.
+
+If you already have the PC version, you can copy its folder to the device and choose that instead.
+
+- **You need** Android 11 or newer, a 64-bit processor with Vulkan (Snapdragon 845 or similar and newer recommended)
+  and about 3 GB of free space, plus the disc image while installing.
+- **Controls:** a virtual joystick, left and right keys, a wheel or tilt, with automatic gas if you like. The gear
+  button opens these settings while you drive. Xbox and PlayStation controllers work by Bluetooth or USB.
+- **Speed:** the game measures your device while you drive and picks a resolution that suits it for the next start.
+  It never changes during a race. The first start shows *Preparing the graphics* for up to a minute.
+- **Updates:** the app looks for a new version once a day and offers it with one button. Your game files and saves stay.
+- **Tested on** two devices so far: Honor MagicPad 2 (1080p, 60 fps) and Redmi Note 13 Pro+ 5G (540p, 60 fps).
+  If something goes wrong on yours, use **Save logs for a bug report** on the start screen and
+  [open an issue](https://github.com/lakshya16157/midtown-madness-3-native/issues).
+
+The Android parts and how to build them are in [android/](android/README.md).
+
 ## Problems?
 
 - **Which version do I have?** The launcher's title shows it, and Setup shows its own
@@ -335,7 +363,7 @@ on Windows (`logs` in the install folder). Proton 7 and older are not supported.
   (a picture sheet and a table) next to the log in `logs`. Attach the newest log and F9
   files to your issue, then untick the box (it costs a little speed).
 - **Something else:** the game writes `logs\last-run.log` in the install folder.
-  [Open an issue](https://github.com/lakshya16157/midtown-madness-3-PC-Native/issues) and
+  [Open an issue](https://github.com/lakshya16157/midtown-madness-3-native/issues) and
   attach it.
 
 Your saves are kept when you run Setup again.

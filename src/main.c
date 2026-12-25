@@ -145,13 +145,14 @@ static void mm3_close_game(void)
      * firmware-exit bridge does. Windows releases its file/device handles. */
     fprintf(stderr, "[MM3_EXIT] close requested\n");
     fflush(stderr);
-#ifndef _WIN32
+#ifdef __ANDROID__
     {
-        /* Linux ExitProcess is exit(): it unloads the GPU driver under a renderer still drawing
-         * (Steam Deck crash on quit). Stop the renderer first; the exit reports still run. */
         extern void xbox_Nv2aStopRenderer(unsigned timeout_ms);
         xbox_Nv2aStopRenderer(2000);
     }
+    /* exit() would run destructors of the app's Java machine under running guest threads. */
+    fflush(NULL);
+    _exit(0);
 #endif
     ExitProcess(0);
 }
@@ -693,10 +694,8 @@ int main(int argc, char **argv)
 #endif
     puts("MM3 static recompilation " MM3_VERSION);
     fprintf(stderr, "[MM3_VERSION] Midtown Madness 3 PC %s, built %s %s\n", MM3_VERSION, __DATE__, __TIME__);
-    mm3_power_watch();
 
     mm3_display_settings_init();
-    mm3_cheat_keys_start();
 
     const char *profile_error = mm3_apply_performance_defaults(getenv("MM3_PERFORMANCE_PROFILE"));
     if (profile_error) {
@@ -774,6 +773,10 @@ int main(int argc, char **argv)
         free(xbe_data);
         return 1;
     }
+
+    /* Their threads read settings: not before the last one is written above (getenv beside setenv can crash). */
+    mm3_power_watch();
+    mm3_cheat_keys_start();
 
     /* MM3 keeps its inherited export-page address as explicit port policy. */
     if (!xbox_ConfigureKernelData(0x00740000u)) {

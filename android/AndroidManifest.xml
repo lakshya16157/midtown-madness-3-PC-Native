@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.mm3native.game"
+    android:installLocation="auto">
+
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34" />
+    <uses-feature android:name="android.hardware.vulkan.level" android:version="0" android:required="true" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:name="android.hardware.gamepad" android:required="false" />
+    <uses-feature android:name="android.hardware.sensor.accelerometer" android:required="false" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Only for updates: asks the project's release page for a newer version, and installs it when the player says so. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!-- The game packs pointers into 32 bits: no tagged heap pointers. -->
+    <application
+        android:label="Midtown Madness 3"
+        android:icon="@drawable/icon"
+        android:theme="@style/App"
+        android:appCategory="game"
+        android:allowBackup="false"
+        android:hasFragileUserData="true"
+        android:extractNativeLibs="false"
+        android:allowNativeHeapPointerTagging="false"
+        android:enableOnBackInvokedCallback="false"
+        android:largeHeap="true"
+        android:hardwareAccelerated="true">
+
+        <meta-data android:name="android.game_mode_config" android:resource="@xml/game_mode" />
+
+        <activity android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity android:name=".GameActivity"
+            android:exported="false"
+            android:process=":game"
+            android:theme="@style/Game"
+            android:screenOrientation="sensorLandscape"
+            android:launchMode="singleTop"
+            android:resizeableActivity="false"
+            android:preferMinimalPostProcessing="true"
+            android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation" />
+    </application>
+</manifest>
