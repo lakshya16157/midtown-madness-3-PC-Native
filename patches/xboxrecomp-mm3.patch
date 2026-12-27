@@ -1561,15 +1561,18 @@ index ef3c813b..5bbb2069 100644
  int apu_mixer_alloc_voice(void);
  
 diff --git a/src/apu/apu_core.c b/src/apu/apu_core.c
-index 2ebbf059..cae02fe6 100644
+index 2ebbf059..0d57d886 100644
 --- a/src/apu/apu_core.c
 +++ b/src/apu/apu_core.c
-@@ -20,10 +20,15 @@
+@@ -20,10 +20,18 @@
   */
  
  #include "apu_state.h"
 +#ifdef __ANDROID__
 +#include <pthread.h>
++#endif
++#ifndef _WIN32
++#include <time.h>   /* nanosleep */
 +#endif
  #include "apu.h"
  #include "apu_xaudio2.h"
@@ -1580,7 +1583,7 @@ index 2ebbf059..cae02fe6 100644
  #include "../kernel/xbox_memory_layout.h"   /* XBOX_WORKER_STACK_TOP */
  
  /* ============================================================
-@@ -56,6 +61,45 @@ volatile int g_audio_muted = 0;  /* 0 = audio enabled */
+@@ -56,6 +64,45 @@ volatile int g_audio_muted = 0;  /* 0 = audio enabled */
  void mcpx_debug_begin_frame(void) {}
  void mcpx_debug_end_frame(void) {}
  
@@ -1626,7 +1629,7 @@ index 2ebbf059..cae02fe6 100644
  /* ============================================================
   * IRQ handling (stubbed - no PCI bus in standalone)
   * ============================================================ */
-@@ -86,13 +130,10 @@ static uint8_t *mcpx_apu_unmapped(uint64_t addr)
+@@ -86,13 +133,10 @@ static uint8_t *mcpx_apu_unmapped(uint64_t addr)
      return s_unmapped_page;
  }
  
@@ -1643,7 +1646,7 @@ index 2ebbf059..cae02fe6 100644
      uint32_t raw = (uint32_t)addr, guest_va;
      if (addr <= UINT32_MAX &&
          xbox_PhysicalAddressResolve(raw, 1, &guest_va) == 1) {
-@@ -107,11 +148,10 @@ uint8_t *mcpx_apu_phys(uint64_t addr)
+@@ -107,11 +151,10 @@ uint8_t *mcpx_apu_phys(uint64_t addr)
          return g_apu_ram_ptr + guest_va;
      }
      uint32_t a = raw & 0x0FFFFFFFu;
@@ -1657,7 +1660,7 @@ index 2ebbf059..cae02fe6 100644
          return g_apu_ram_ptr + 0x80000000u + a;
      }
      if (a >= g_xbox_image_lo && a < g_xbox_image_hi)
-@@ -129,6 +169,10 @@ uint8_t *mcpx_apu_phys(uint64_t addr)
+@@ -129,6 +172,10 @@ uint8_t *mcpx_apu_phys(uint64_t addr)
      return mcpx_apu_unmapped(addr);
  }
  
@@ -1668,7 +1671,7 @@ index 2ebbf059..cae02fe6 100644
  /* Which of the cases above resolved an address, for the RECOMP_APU_TRACE
   * per-voice line and the doorbell line: "rt" (a runtime physical mapping:
   * RAM, an I/O mapping), "win" (a contiguous allocation), "img" (inside the
-@@ -225,21 +269,50 @@ extern int  xbox_IrqSafePointsOn(void);
+@@ -225,21 +272,50 @@ extern int  xbox_IrqSafePointsOn(void);
  extern void xbox_IrqSetHandler(int line, void (*run)(void));
  extern int  xbox_IrqPost(int line);
  extern void xbox_IrqNoteUngated(int line);
@@ -1721,7 +1724,7 @@ index 2ebbf059..cae02fe6 100644
  
  /* Push the routine's arguments on g_esp and call it at the device IRQL.
   * Returns what it returned, or -1 with nothing connected. */
-@@ -282,15 +355,110 @@ static void apu_isr_on_holder(void)
+@@ -282,15 +358,110 @@ static void apu_isr_on_holder(void)
      apu_call_isr();
  }
  
@@ -1834,7 +1837,7 @@ index 2ebbf059..cae02fe6 100644
  
      if (!InterlockedCompareExchange(&s_irq_line, 0, 0))
          return;
-@@ -298,12 +466,16 @@ static void apu_deliver_irq(MCPXAPUState *d)
+@@ -298,12 +469,16 @@ static void apu_deliver_irq(MCPXAPUState *d)
      if (!kint)
          return;
      routine = *(uint32_t *)(g_apu_ram_ptr + kint + 0);
@@ -1853,7 +1856,7 @@ index 2ebbf059..cae02fe6 100644
          g_fs_base = tib;
          tib_ready = 1;
      }
-@@ -328,7 +500,50 @@ static void apu_deliver_irq(MCPXAPUState *d)
+@@ -328,7 +503,50 @@ static void apu_deliver_irq(MCPXAPUState *d)
           * The APU's interrupt preempts DISPATCH_LEVEL on the console (see
           * xbox_IrqlEnterInterrupt), and DirectSound spins at DISPATCH_LEVEL
           * until this routine reports a voice stopped -- held off, every stop
@@ -1905,7 +1908,7 @@ index 2ebbf059..cae02fe6 100644
          how = XBOX_IRQ_GATED;   /* an absent gate's leave takes nothing */
      } else {
          /* RECOMP_IRQ_SAFE_POINTS=0: the bounded hold-off, then beside the
-@@ -346,9 +561,14 @@ static void apu_deliver_irq(MCPXAPUState *d)
+@@ -346,9 +564,14 @@ static void apu_deliver_irq(MCPXAPUState *d)
      if (slot >= 0) {
          g_esp = XBOX_WORKER_STACK_TOP(slot);
          g_eax = g_ecx = g_edx = g_ebx = g_esi = g_edi = 0;
@@ -1921,7 +1924,7 @@ index 2ebbf059..cae02fe6 100644
      if (how == XBOX_IRQ_GATED)
          xbox_DispatchGateLeave();
      qemu_mutex_lock(&d->lock);
-@@ -358,6 +578,28 @@ static void apu_deliver_irq(MCPXAPUState *d)
+@@ -358,6 +581,28 @@ static void apu_deliver_irq(MCPXAPUState *d)
   * MMIO Read / Write
   * ============================================================ */
  
@@ -1950,7 +1953,7 @@ index 2ebbf059..cae02fe6 100644
  uint64_t mcpx_apu_read(void *opaque, hwaddr addr, unsigned int size)
  {
      MCPXAPUState *d = (MCPXAPUState *)opaque;
-@@ -368,8 +610,12 @@ uint64_t mcpx_apu_read(void *opaque, hwaddr addr, unsigned int size)
+@@ -368,8 +613,12 @@ uint64_t mcpx_apu_read(void *opaque, hwaddr addr, unsigned int size)
          /* The sequencer's own sample counter, reset by a title write and
           * advanced by the frame thread while the sequencer runs. It used to
           * return the host clock divided by 100, which advances far too fast
@@ -1965,7 +1968,7 @@ index 2ebbf059..cae02fe6 100644
          break;
      default:
          if (addr < 0x20000) {
-@@ -397,7 +643,9 @@ void mcpx_apu_write(void *opaque, hwaddr addr, uint64_t val,
+@@ -397,7 +646,9 @@ void mcpx_apu_write(void *opaque, hwaddr addr, uint64_t val,
  
      switch (addr) {
      case NV_PAPU_XGSCNT:
@@ -1976,7 +1979,7 @@ index 2ebbf059..cae02fe6 100644
           * the title writes (0, so far, always) becomes the new start. */
          qatomic_set(&d->regs[addr], (uint32_t)val);
          d->sample_count = val;
-@@ -405,11 +653,17 @@ void mcpx_apu_write(void *opaque, hwaddr addr, uint64_t val,
+@@ -405,11 +656,17 @@ void mcpx_apu_write(void *opaque, hwaddr addr, uint64_t val,
      case NV_PAPU_ISTS:
          qatomic_and(&d->regs[NV_PAPU_ISTS], ~(uint32_t)val);
          update_irq(d);
@@ -1996,7 +1999,7 @@ index 2ebbf059..cae02fe6 100644
          /* Register startup must resume the frame thread; initialization leaves
           * pause_requested set. Resume when neither SECTL nor FECTL turns the
           * block off. The frame thread rechecks FECTL and idles when halted
-@@ -429,7 +683,7 @@ void mcpx_apu_write(void *opaque, hwaddr addr, uint64_t val,
+@@ -429,7 +686,7 @@ void mcpx_apu_write(void *opaque, hwaddr addr, uint64_t val,
          }
          if (addr == NV_PAPU_FECTL)
              mcpx_apu_fe_resume(d);      /* methods that waited for it */
@@ -2005,7 +2008,7 @@ index 2ebbf059..cae02fe6 100644
          break;
      case NV_PAPU_FEMEMDATA:
          /* 'magic write' - value written to FEMEMADDR on notify completion */
-@@ -487,6 +741,125 @@ typedef struct {
+@@ -487,6 +744,125 @@ typedef struct {
  
  static WaveOutState g_waveout = { 0 };
  
@@ -2131,7 +2134,7 @@ index 2ebbf059..cae02fe6 100644
  void mcpx_apu_monitor_init(MCPXAPUState *d, Error **errp)
  {
      (void)errp;
-@@ -513,6 +886,11 @@ void mcpx_apu_monitor_init(MCPXAPUState *d, Error **errp)
+@@ -513,6 +889,11 @@ void mcpx_apu_monitor_init(MCPXAPUState *d, Error **errp)
                           MIXER_FRAME_SAMPLES, &low, &high);
          d->monitor.queued_bytes_low  = low * SAMPLE_BYTES;
          d->monitor.queued_bytes_high = high * SAMPLE_BYTES;
@@ -2143,7 +2146,7 @@ index 2ebbf059..cae02fe6 100644
          fprintf(stderr, "[APU] Using %s audio backend (pacing: %d..%d samples queued)\n",
                  XA2_BACKEND_NAME, low, high);
          if (high < 2 * MIXER_FRAME_SAMPLES)
-@@ -669,7 +1047,8 @@ static struct {
+@@ -669,7 +1050,8 @@ static struct {
      double   starved_ms;        /* total, all baselines */
      unsigned starves;
      int64_t  last_submit_us, gap_max_us;    /* gap_max: this report interval */
@@ -2153,7 +2156,7 @@ index 2ebbf059..cae02fe6 100644
      int64_t  trap_start_us, trap_max_us;    /* trap_max: this report interval */
      unsigned trap_spells, trap_long;        /* long: > 20 ms */
      int64_t  next_report_us;
-@@ -756,16 +1135,20 @@ static void hs_submit(int n, int ok, int q)
+@@ -756,16 +1138,20 @@ static void hs_submit(int n, int ok, int q)
          apu_starve_rebase(&g_hs.acct, now, played);
          g_hs.underruns_seen = xa2_underruns();
          g_hs.last_submit_us = now;
@@ -2175,7 +2178,7 @@ index 2ebbf059..cae02fe6 100644
  
      u = xa2_underruns();
      lost = apu_starve_step(&g_hs.acct, now, played, xa2_get_buffer_size(),
-@@ -785,19 +1168,20 @@ static void hs_submit(int n, int ok, int q)
+@@ -785,19 +1171,20 @@ static void hs_submit(int n, int ok, int q)
  
      if (now >= g_hs.next_report_us) {
          fprintf(stderr, "[AUDIO-HOST] wav=%llu played=%llu starves=%u starved_ms=%.1f pending_ms=%.1f"
@@ -2199,7 +2202,7 @@ index 2ebbf059..cae02fe6 100644
          g_hs.next_report_us = now + 1000000;
      }
  }
-@@ -838,6 +1222,17 @@ static void waveout_submit(MCPXAPUState *d, const int16_t period[][2])
+@@ -838,6 +1225,17 @@ static void waveout_submit(MCPXAPUState *d, const int16_t period[][2])
  
      memcpy(g_waveout.bufs[idx][fill], period,
             MIXER_FRAME_SAMPLES * 2 * sizeof(int16_t));
@@ -2217,7 +2220,7 @@ index 2ebbf059..cae02fe6 100644
      fill += MIXER_FRAME_SAMPLES;
      if (fill < WAVEOUT_BUF_SAMPLES)
          return;
-@@ -876,6 +1271,33 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
+@@ -876,6 +1274,33 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
      memset(d->monitor.frame_buf, 0, sizeof(d->monitor.frame_buf));
      mcpx_apu_dsp_pcm_consumed(d);
  
@@ -2251,7 +2254,7 @@ index 2ebbf059..cae02fe6 100644
      if (g_audio_muted) {
          memset(period, 0, sizeof(period));
      } else {
-@@ -894,6 +1316,12 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
+@@ -894,6 +1319,12 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
          mix_into(period, (const int16_t (*)[2])extra, MIXER_FRAME_SAMPLES);
      }
  
@@ -2264,7 +2267,7 @@ index 2ebbf059..cae02fe6 100644
      /* A period dropped while pacing is stalled never reaches the device,
       * so it stays out of the dump too. */
      if (!(xa2_is_active() && d->pace_stalled))
-@@ -904,7 +1332,7 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
+@@ -904,7 +1335,7 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
              int q = hs_poll();
              hs_submit(MIXER_FRAME_SAMPLES,
                        xa2_submit_samples((const int16_t *)period,
@@ -2273,7 +2276,7 @@ index 2ebbf059..cae02fe6 100644
          }
          return;
      }
-@@ -922,7 +1350,33 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
+@@ -922,7 +1353,33 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
   * accept (4096 samples, 85 ms) still fit. */
  #define PACE_STALL_US 200000
  
@@ -2308,7 +2311,7 @@ index 2ebbf059..cae02fe6 100644
   * the next period now, or how many microseconds to wait before asking again.
   *
   * Without a queue to read (waveOut, or no device), the host clock paces one
-@@ -957,7 +1411,7 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
+@@ -957,7 +1414,7 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
   *
   * A clock that has fallen more than a period behind (after a stall, or the
   * first call) restarts from now instead of rendering the backlog in a burst. */
@@ -2317,7 +2320,7 @@ index 2ebbf059..cae02fe6 100644
  {
      int64_t ahead_us = 0;
      int mid_band = 0;
-@@ -970,25 +1424,7 @@ int64_t mcpx_apu_pace_step(MCPXAPUState *d, int64_t now_us)
+@@ -970,25 +1427,7 @@ int64_t mcpx_apu_pace_step(MCPXAPUState *d, int64_t now_us)
          int low  = d->monitor.queued_bytes_low / SAMPLE_BYTES;
          int high = d->monitor.queued_bytes_high / SAMPLE_BYTES;
  
@@ -2344,7 +2347,7 @@ index 2ebbf059..cae02fe6 100644
  
          if (d->pace_stalled)
              ;                              /* host clock, as without a queue */
-@@ -1017,72 +1453,432 @@ int64_t mcpx_apu_pace_step(MCPXAPUState *d, int64_t now_us)
+@@ -1017,72 +1456,432 @@ int64_t mcpx_apu_pace_step(MCPXAPUState *d, int64_t now_us)
      return 0;
  }
  
@@ -2817,7 +2820,7 @@ index 2ebbf059..cae02fe6 100644
  }
  
  static void se_frame(MCPXAPUState *d)
-@@ -1100,6 +1896,7 @@ static void se_frame(MCPXAPUState *d)
+@@ -1100,6 +1899,7 @@ static void se_frame(MCPXAPUState *d)
          d->frame_count_time_ms = now_ms;
          d->frame_count = 0;
          d->sleep_acc_us = 0;
@@ -2825,7 +2828,7 @@ index 2ebbf059..cae02fe6 100644
      }
      d->frame_count++;
      apu_irq_stats.se_frames++;
-@@ -1108,27 +1905,28 @@ static void se_frame(MCPXAPUState *d)
+@@ -1108,27 +1908,28 @@ static void se_frame(MCPXAPUState *d)
      float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME];
      memset(mixbins, 0, sizeof(mixbins));
  
@@ -2872,7 +2875,7 @@ index 2ebbf059..cae02fe6 100644
  
      d->ep_frame_div++;
  
-@@ -1167,20 +1965,106 @@ static void apu_irq_stats_line(void)
+@@ -1167,20 +1968,106 @@ static void apu_irq_stats_line(void)
      s_irq_next_ns = now + 5000000000ull;
  }
  
@@ -2985,7 +2988,7 @@ index 2ebbf059..cae02fe6 100644
              d->is_idle = true;
              if (xa2_is_active())
                  xa2_expect_drain();     /* a pause, not an underrun */
-@@ -1191,6 +2075,21 @@ static void *mcpx_apu_frame_thread(void *arg)
+@@ -1191,6 +2078,21 @@ static void *mcpx_apu_frame_thread(void *arg)
              continue;
          }
  
@@ -3007,7 +3010,7 @@ index 2ebbf059..cae02fe6 100644
          /* Always run the audio output loop — the software mixer and test tone
           * need continuous frame delivery regardless of APU register state.
           * The VP/DSP pipeline (se_frame) only runs when registers allow it. */
-@@ -1238,8 +2137,17 @@ static void *mcpx_apu_frame_thread(void *arg)
+@@ -1238,8 +2140,17 @@ static void *mcpx_apu_frame_thread(void *arg)
              apu_irq_stats.fe_trapped_frames++;
          } else {
              /* Lightweight: just monitor frame (test tone + software mixer) */
@@ -3026,7 +3029,7 @@ index 2ebbf059..cae02fe6 100644
              d->ep_frame_div++;
          }
  
-@@ -1262,7 +2170,9 @@ static void *mcpx_apu_frame_thread(void *arg)
+@@ -1262,7 +2173,9 @@ static void *mcpx_apu_frame_thread(void *arg)
          {
              uint32_t sectl = qatomic_read(&d->regs[NV_PAPU_SECTL]);
              uint32_t ssl = qatomic_read(&d->regs[NV_PAPU_SSL]);
@@ -3037,7 +3040,7 @@ index 2ebbf059..cae02fe6 100644
              if (ssl && d->monitor.point == MCPX_APU_DEBUG_MON_VP
                      && d->sample_count >= ssl
                      && (sectl & NV_PAPU_SECTL_XCNTMODE)
-@@ -1273,6 +2183,21 @@ static void *mcpx_apu_frame_thread(void *arg)
+@@ -1273,6 +2186,21 @@ static void *mcpx_apu_frame_thread(void *arg)
              }
          }
  
@@ -3059,7 +3062,7 @@ index 2ebbf059..cae02fe6 100644
          /* What xemu's frame thread does after each frame: turn a pending
           * notification (set by the voice processor or a trapped method) into
           * the interrupt line. Nothing here ever did, so the line never rose
-@@ -1288,7 +2213,15 @@ static void *mcpx_apu_frame_thread(void *arg)
+@@ -1288,7 +2216,15 @@ static void *mcpx_apu_frame_thread(void *arg)
           * even when processing is behind real time and throttle never waits.
           * Critical-section scheduling does not guarantee fairness. */
          qemu_mutex_unlock(&d->lock);
@@ -3075,7 +3078,7 @@ index 2ebbf059..cae02fe6 100644
          qemu_mutex_lock(&d->lock);
          if (fe_trapped &&
              (qatomic_read(&d->regs[NV_PAPU_FECTL]) &
-@@ -1311,7 +2244,7 @@ static void *mcpx_apu_frame_thread(void *arg)
+@@ -1311,7 +2247,7 @@ static void *mcpx_apu_frame_thread(void *arg)
  static void mcpx_apu_wait_for_idle(MCPXAPUState *d)
  {
      d->pause_requested = true;
@@ -3084,7 +3087,7 @@ index 2ebbf059..cae02fe6 100644
      while (!d->is_idle) {
          qemu_cond_wait(&d->idle_cond, &d->lock);
      }
-@@ -1320,7 +2253,7 @@ static void mcpx_apu_wait_for_idle(MCPXAPUState *d)
+@@ -1320,7 +2256,7 @@ static void mcpx_apu_wait_for_idle(MCPXAPUState *d)
  static void mcpx_apu_resume(MCPXAPUState *d)
  {
      d->pause_requested = false;
@@ -3093,7 +3096,7 @@ index 2ebbf059..cae02fe6 100644
  }
  
  /* ============================================================
-@@ -1329,17 +2262,25 @@ static void mcpx_apu_resume(MCPXAPUState *d)
+@@ -1329,17 +2265,25 @@ static void mcpx_apu_resume(MCPXAPUState *d)
  
  static void mcpx_apu_reset_locked(MCPXAPUState *d)
  {
@@ -3121,7 +3124,7 @@ index 2ebbf059..cae02fe6 100644
  }
  
  /* ============================================================
-@@ -1390,14 +2331,34 @@ MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr)
+@@ -1390,14 +2334,34 @@ MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr)
      d->is_idle = false;
      d->pause_requested = true;
  
@@ -3160,7 +3163,7 @@ index 2ebbf059..cae02fe6 100644
  
      /* Init VP (voice processor) */
      mcpx_apu_vp_init(d);
-@@ -1415,9 +2376,8 @@ MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr)
+@@ -1415,9 +2379,8 @@ MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr)
          warn_reportf_err(local_err, "mcpx_apu_monitor_init failed: ");
      }
  
@@ -3172,7 +3175,7 @@ index 2ebbf059..cae02fe6 100644
      qemu_thread_create(&d->apu_thread, "mcpx.apu_thread",
                         mcpx_apu_frame_thread, d, QEMU_THREAD_JOINABLE);
      mcpx_apu_wait_for_idle(d);
-@@ -1440,7 +2400,8 @@ void mcpx_apu_shutdown(MCPXAPUState *d)
+@@ -1440,7 +2403,8 @@ void mcpx_apu_shutdown(MCPXAPUState *d)
      qemu_mutex_lock(&d->lock);
      /* Thread join below waits for exit; a running guest may never become idle. */
      qatomic_set(&d->exiting, true);
@@ -3182,7 +3185,7 @@ index 2ebbf059..cae02fe6 100644
      qemu_mutex_unlock(&d->lock);
  
      /* Everything below is freed only once the frame thread has returned.
-@@ -1448,10 +2409,8 @@ void mcpx_apu_shutdown(MCPXAPUState *d)
+@@ -1448,10 +2412,8 @@ void mcpx_apu_shutdown(MCPXAPUState *d)
       * after this point finds no instance; a play already in flight is not
       * serialised against shutdown. */
      qemu_thread_join(&d->apu_thread);
@@ -3195,7 +3198,7 @@ index 2ebbf059..cae02fe6 100644
      g_state = NULL;
      mcpx_apu_vp_finalize(d);
      mcpx_apu_dsp_finalize(d);
-@@ -1562,7 +2521,8 @@ void mcpx_apu_play_test_tone(MCPXAPUState *d)
+@@ -1562,7 +2524,8 @@ void mcpx_apu_play_test_tone(MCPXAPUState *d)
      /* Make sure waveOut is running - enable SECTL and resume APU thread */
      qemu_mutex_lock(&d->lock);
      d->regs[NV_PAPU_SECTL] = NV_PAPU_SECTL_XCNTMODE & ~NV_PAPU_SECTL_XCNTMODE_OFF;
@@ -3205,7 +3208,7 @@ index 2ebbf059..cae02fe6 100644
      /* Initialize empty voice lists so VP frame doesn't crash */
      d->regs[NV_PAPU_TVL2D] = 0xFFFF;
      d->regs[NV_PAPU_TVL3D] = 0xFFFF;
-@@ -1683,7 +2643,7 @@ void apu_mixer_play(int slot, int looping)
+@@ -1683,7 +2646,7 @@ void apu_mixer_play(int slot, int looping)
      if (g_state) {
          qemu_mutex_lock(&g_state->lock);
          g_state->pause_requested = false;
@@ -40377,7 +40380,7 @@ index 22d01fdd..0255c05f 100644
      switch_case();
      voice_trace_case();                      /* last: they redirect stderr */
 diff --git a/tests/apu_phys/apu_phys_test.c b/tests/apu_phys/apu_phys_test.c
-index 64540390..8e874f98 100644
+index 64540390..45971433 100644
 --- a/tests/apu_phys/apu_phys_test.c
 +++ b/tests/apu_phys/apu_phys_test.c
 @@ -4,6 +4,8 @@
@@ -40389,18 +40392,16 @@ index 64540390..8e874f98 100644
  #include <stdio.h>
  
  #define CHECK(condition) do { if (!(condition)) { \
-@@ -77,6 +79,21 @@ int xbox_IrqlEnterInterrupt(int level) { (void)level; unexpected_call("xbox_Irql
+@@ -77,6 +79,19 @@ int xbox_IrqlEnterInterrupt(int level) { (void)level; unexpected_call("xbox_Irql
  void xbox_IrqlLeaveInterrupt(int saved) { (void)saved; unexpected_call("xbox_IrqlLeaveInterrupt"); }
  int xbox_worker_stack_alloc(void) { unexpected_call("xbox_worker_stack_alloc"); return -1; }
  void xbox_worker_stack_free(int slot) { (void)slot; unexpected_call("xbox_worker_stack_free"); }
 +volatile uint32_t dsp_quiet_left_out, dsp_quiet_run, dsp_quiet_now;
 +volatile int g_apu_vp_active_voices, g_apu_vp_idle_voices;
-+void mcpx_apu_dsp_worker_stop(MCPXAPUState *d) { (void)d; unexpected_call("mcpx_apu_dsp_worker_stop"); }
 +void mcpx_apu_dsp_worker_wait(MCPXAPUState *d) { (void)d; unexpected_call("mcpx_apu_dsp_worker_wait"); }
 +void mcpx_apu_vp_lock_stats(unsigned *waits, unsigned *timeouts) { (void)waits; (void)timeouts; unexpected_call("mcpx_apu_vp_lock_stats"); }
 +void mcpx_apu_vp_profile_snapshot(MCPXAPUState *d, APUVoiceSnapshot *out) { (void)d; (void)out; unexpected_call("mcpx_apu_vp_profile_snapshot"); }
 +int mcpx_apu_vp_report_idle_now(MCPXAPUState *d, void (*interrupt)(MCPXAPUState *d)) { (void)d; (void)interrupt; unexpected_call("mcpx_apu_vp_report_idle_now"); return 0; }
-+void xa2_profile_set_enabled(int enabled) { (void)enabled; unexpected_call("xa2_profile_set_enabled"); }
 +void xa2_profile_take(XA2QueueProfile *profile) { (void)profile; unexpected_call("xa2_profile_take"); }
 +void xa2_take_health(unsigned *dry, unsigned *lo, unsigned *hi) { (void)dry; (void)lo; (void)hi; unexpected_call("xa2_take_health"); }
 +int xbox_DispatchGateOn(void) { unexpected_call("xbox_DispatchGateOn"); return 0; }
@@ -40432,7 +40433,7 @@ index cf5d1619..59a6f2be 100644
  enable_testing()
  add_test(NAME apu_vp COMMAND apu_vp_test)
 diff --git a/tests/apu_vp/test_main.c b/tests/apu_vp/test_main.c
-index 93c8302f..ad2cda7d 100644
+index 93c8302f..11a63b8d 100644
 --- a/tests/apu_vp/test_main.c
 +++ b/tests/apu_vp/test_main.c
 @@ -12,6 +12,7 @@
@@ -40443,15 +40444,7 @@ index 93c8302f..ad2cda7d 100644
  
  #include <stdio.h>
  #include <stdlib.h>
-@@ -23,6 +24,7 @@ struct McpxApuDebug g_dbg, g_dbg_cache;
- int g_dbg_voice_monitor = -1;
- uint64_t g_dbg_muted_voices[4];
- uint8_t *g_apu_ram_ptr;
-+void mcpx_apu_wake_commands(MCPXAPUState *d, bool broadcast) { (void)d; (void)broadcast; }  /* nothing sleeps here */
- 
- #define RAM_SIZE   0x100000u
- #define VOICE_BASE 0x10000u   /* NV_PAPU_VPVADDR */
-@@ -185,7 +187,7 @@ static void gain_ramps_across_a_frame(void)
+@@ -185,7 +186,7 @@ static void gain_ramps_across_a_frame(void)
          mixbins[20][i] = 1.0f;
  
      set_voice_reg(v, NV_PAVS_VOICE_TAR_VOLA, vola_full);
@@ -40460,7 +40453,7 @@ index 93c8302f..ad2cda7d 100644
      for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
          if (mixbins[1][i] != 1.0f) {
              CHECK(0, "frame 1 sample %d is %f, expected the voice's level 1.0",
-@@ -195,7 +197,7 @@ static void gain_ramps_across_a_frame(void)
+@@ -195,7 +196,7 @@ static void gain_ramps_across_a_frame(void)
  
      memset(mixbins[1], 0, sizeof(mixbins[1]));
      set_voice_reg(v, NV_PAVS_VOICE_TAR_VOLA, vola_silent);
@@ -40469,6 +40462,24 @@ index 93c8302f..ad2cda7d 100644
      for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
          float expect = 1.0f - (float)(i + 1) / NUM_SAMPLES_PER_FRAME;
          if (fabsf(mixbins[1][i] - expect) > 1e-6f) {
+diff --git a/tests/apu_wav/CMakeLists.txt b/tests/apu_wav/CMakeLists.txt
+index 7c64448e..11ea6374 100644
+--- a/tests/apu_wav/CMakeLists.txt
++++ b/tests/apu_wav/CMakeLists.txt
+@@ -3,10 +3,11 @@ project(apu_wav_test C)
+ set(CMAKE_C_STANDARD 11)
+ # apu_wav.c is self-contained; compile it in rather than build the runtime.
+ add_executable(apu_wav_test test_main.c ../../src/apu/apu_wav.c)
+-target_include_directories(apu_wav_test PRIVATE ../../src/apu)
++target_include_directories(apu_wav_test PRIVATE ../../src ../../src/apu)
+ if(NOT WIN32)
+     find_package(Threads REQUIRED)
+-    target_link_libraries(apu_wav_test PRIVATE Threads::Threads)
++    add_subdirectory(../../src/platform platform)   # the atexit that ExitProcess runs
++    target_link_libraries(apu_wav_test PRIVATE Threads::Threads platform)
+ endif()
+ enable_testing()
+ set(dir ${CMAKE_CURRENT_BINARY_DIR})
 diff --git a/tests/bridge_span_cache/CMakeLists.txt b/tests/bridge_span_cache/CMakeLists.txt
 new file mode 100644
 index 00000000..6633d871
@@ -50236,7 +50247,7 @@ index 00000000..a21ecaa0
 +    return 0;
 +}
 diff --git a/tests/net/nvnet_ring_test.c b/tests/net/nvnet_ring_test.c
-index 2e2d3a2e..0dfa960a 100644
+index 2e2d3a2e..eb22be30 100644
 --- a/tests/net/nvnet_ring_test.c
 +++ b/tests/net/nvnet_ring_test.c
 @@ -2,12 +2,14 @@
@@ -50265,17 +50276,16 @@ index 2e2d3a2e..0dfa960a 100644
  static void unexpected_call(const char *name)
  {
      fprintf(stderr, "nvnet_ring_test: unexpected call to %s\n", name);
-@@ -54,6 +56,9 @@ uint32_t net_backend_peek(uint8_t *buf, uint32_t cap)
+@@ -54,6 +56,8 @@ uint32_t net_backend_peek(uint8_t *buf, uint32_t cap)
  { (void)buf; (void)cap; unexpected_call("net_backend_peek"); return 0; }
  void net_backend_pop(void) { unexpected_call("net_backend_pop"); }
  void net_backend_wait(unsigned ms) { (void)ms; unexpected_call("net_backend_wait"); }
 +void net_backend_wake(void) {}
-+volatile LONG xbox_PhyLinkUp = 1;
 +int net_backend_shutdown(void) { return 1; }
  recomp_func_t recomp_lookup(uint32_t xbox_va) { (void)xbox_va; unexpected_call("recomp_lookup"); return NULL; }
  uint32_t xbox_AllocThreadTib(void) { unexpected_call("xbox_AllocThreadTib"); return 0; }
  uint32_t xbox_GetConnectedInterrupt(uint32_t vector) { (void)vector; unexpected_call("xbox_GetConnectedInterrupt"); return 0; }
-@@ -61,7 +66,9 @@ int xbox_IrqlEnterInterrupt(int level) { (void)level; unexpected_call("xbox_Irql
+@@ -61,7 +65,9 @@ int xbox_IrqlEnterInterrupt(int level) { (void)level; unexpected_call("xbox_Irql
  void xbox_IrqlLeaveInterrupt(int saved) { (void)saved; unexpected_call("xbox_IrqlLeaveInterrupt"); }
  int xbox_worker_stack_alloc(void) { unexpected_call("xbox_worker_stack_alloc"); return -1; }
  void xbox_worker_stack_free(int slot) { (void)slot; unexpected_call("xbox_worker_stack_free"); }
@@ -50285,7 +50295,7 @@ index 2e2d3a2e..0dfa960a 100644
  
  static void desc_put(uint32_t at, uint32_t buf, uint16_t len, uint16_t flags)
  {
-@@ -155,9 +162,87 @@ int main(void)
+@@ -155,9 +161,87 @@ int main(void)
      CHECK(!memcmp(sent_frame, guest + 0x2200, sizeof(sent_frame)));
      CHECK(!(desc_flags(0x1100) & NV_TX_VALID));
      CHECK(bus_ptr(RAM_ID_BASE + sizeof(guest) - 4, 8) == NULL);
@@ -55075,10 +55085,10 @@ index 43af14e2..3d70f561 100644
  # The DMA walk is opt-in; the segment walk is the default.
  set_tests_properties(nv2a-pushbuffer-walk PROPERTIES ENVIRONMENT RECOMP_PB_WALK=dma)
 diff --git a/tests/nv2a_pb_walk/nv2a_pb_walk_test.c b/tests/nv2a_pb_walk/nv2a_pb_walk_test.c
-index a58bcbb7..9626807e 100644
+index a58bcbb7..5f287a95 100644
 --- a/tests/nv2a_pb_walk/nv2a_pb_walk_test.c
 +++ b/tests/nv2a_pb_walk/nv2a_pb_walk_test.c
-@@ -46,7 +46,15 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -46,6 +46,12 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
      if (method == s_title_moves_get_at)
          s_get_reg = s_title_get;
  }
@@ -55089,11 +55099,8 @@ index a58bcbb7..9626807e 100644
 +    for (i = 0; i < n; i++) nv2a_pb_exec_method(0, method + step * i, words[i]);
 +}
  void nv2a_pb_exec_report(void) {}
-+void nv2a_pb_exec_run(uint32_t method, const uint32_t *words, uint32_t n)
-+{ (void)method; (void)words; (void)n; abort(); }   /* RECOMP_PB_EXEC only */
  void xbox_Nv2aAckBusyBits(void) {}
  void nv2a_pb_exec_walk_begin(void) {}       /* the flip hold's vblank sample */
- /* The default segment walk's backend; this test drives the DMA walk. */
 diff --git a/tests/nv2a_plain_methods/CMakeLists.txt b/tests/nv2a_plain_methods/CMakeLists.txt
 new file mode 100644
 index 00000000..d3adacd9
@@ -55611,12 +55618,13 @@ index 00000000..b82d048b
 +add_test(NAME nv2a_ps_uses COMMAND nv2a_ps_uses ${NV2A_PS_LIST})
 diff --git a/tests/nv2a_ps_uses/test_main.c b/tests/nv2a_ps_uses/test_main.c
 new file mode 100644
-index 00000000..1f0e53e5
+index 00000000..392b1dd8
 --- /dev/null
 +++ b/tests/nv2a_ps_uses/test_main.c
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,50 @@
 +/* What the pixel shader generator says a shader reads (constants, borders, texture slots) against the
 + * SPIR-V it wrote, for every shader of a list (sdlgpu-pipelines.bin.ps): the renderer sends nothing else. */
++#include <math.h>
 +#include <stdint.h>
 +#include <stdio.h>
 +#include <stdlib.h>
